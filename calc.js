@@ -1,0 +1,463 @@
+"use strict";
+/* calc.js — port zdieľanej logiky :shared pre statickú PWA (bez servera).
+ * Zdroj pravdy: shared/.../WorkTimeCalc.kt, LunchRules.kt, MonthPeriods.kt,
+ *   Format.kt (decimalHours/durationCsv!), EarningsEngine.kt, EarningsCalc.kt,
+ *   LunchWindow.kt, ExportColumn.kt, TagColorValues.kt, OldShifts.kt.
+ * Všetky časy sú epoch millis (Long → Number). DST: epoch-rozdiel ako Android;
+ *   voliteľný wall režim počíta rozdiel hodinových časov.
+ */
+var PDCalc = (function () {
+  var LUNCH_AFTER_MINUTES = 6 * 60;
+  var LUNCH_DEDUCTION_MINUTES = 30;
+  var AUTO = -1;
+
+  function durationMinutes(start, end) { return Math.max(0, Math.floor((end - start) / 60000)); }
+
+  function wallDurationMinutes(start, end) {
+    if (end <= start) return 0;
+    // Rozdiel hodinových časov v lokálnej zóne (bez DST posunu), ako Android wallTime.
+    var s = new Date(start), e = new Date(end);
+    var sMin = s.getFullYear() * 525600 + (s.getMonth() * 44640) + (s.getDate() * 1440) + (s.getHours() * 60) + s.getMinutes();
+    // Presnejšie: rozdiel kalendárnych polí cez Date konštrukciu.
+    var tmp = new Date(s.getFullYear(), s.getMonth(), s.getDate(), s.getHours(), s.getMinutes(), 0, 0);
+    var tmpE = new Date(e.getFullYear(), e.getMonth(), e.getDate(), e.getHours(), e.getMinutes(), 0, 0);
+    return Math.max(0, Math.round((tmpE - tmp) / 60000));
+  }
+  function dur(start, end, wall) { return wall ? wallDurationMinutes(start, end) : durationMinutes(start, end); }
+
+  function lunchThreshold(lunchAfterHours) { return Math.round((lunchAfterHours || 6) * 60); }
+
+  function workDuration(shift, segments, wall) {
+    if (!segments || !segments.length) return dur(shift.startMs, shift.endMs, wall);
+    var sum = 0;
+    for (var i = 0; i < segments.length; i++) sum += dur(segments[i].startMs, segments[i].endMs, wall);
+    return sum;
+  }
+
+  function lunchDeduction(start, end, rule, segments, wall) {
+    var gross = (!segments || !segments.length)
+      ? dur(start, end, wall)
+      : segments.reduce(function (a, s) { return a + dur(s.startMs, s.endMs, wall); }, 0);
+    if (rule.deduct && gross > rule.thresholdMinutes) return LUNCH_DEDUCTION_MINUTES;
+    return 0;
+  }
+
+  function totalBreak(start, end, rule, breakMin, segments, wall) {
+    return lunchDeduction(start, end, rule, segments, wall) + Math.max(0, breakMin || 0);
+  }
+
+  function netDuration(start, end, rule, breakMin, segments, wall) {
+    var gross = (!segments || !segments.length)
+      ? dur(start, end, wall)
+      : segments.reduce(function (a, s) { return a + dur(s.startMs, s.endMs, wall); }, 0);
+    return Math.max(0, gross - totalBreak(start, end, rule, breakMin, segments, wall));
+  }
+
+  function minuteOfDay(ms) { var d = new Date(ms); return d.getHours() * 60 + d.getMinutes(); }
+
+  function distribute(total, weights) {
+    var sum = weights.reduce(function (a, b) { return a + b; }, 0);
+    var out = weights.map(function () { return 0; });
+    if (total <= 0 || sum <= 0) return out;
+    var base = weights.map(function (w) { return Math.floor(total * w / sum); });
+    var rest = total - base.reduce(function (a, b) { return a + b; }, 0);
+    var order = weights.map(function (w, i) { return i; }).sort(function (a, b) {
+      return ((total * weights[b]) % sum) - ((total * weights[a]) % sum);
+    });
+    for (var k = 0; k < order.length && rest > 0; k++) { base[order[k]]++; rest--; }
+    return base;
+  }
+
+  function attributeSegmentShares(durations, overlaps, lunchTotal, breakTotal, manualLunch, manualBreak) {
+    if (!durations.length) return [];
+    function scaled(manual, total) {
+      var vals = manual.filter(function (v) { return v >= 0; });
+      var s = vals.reduce(function (a, b) { return a + b; }, 0);
+      if (s <= total || s <= 0) return manual.slice();
+      var sc = distribute(total, vals);
+      var next = 0;
+      return manual.map(function (v) { return v < 0 ? v : sc[next++]; });
+    }
+    var lunch = scaled(manualLunch, lunchTotal);
+    var brk = scaled(manualBreak, breakTotal);
+    var lunchRem = Math.max(0, lunchTotal - lunch.filter(function (v) { return v >= 0; }).reduce(function (a, b) { return a + b; }, 0));
+    var breakRem = Math.max(0, breakTotal - brk.filter(function (v) { return v >= 0; }).reduce(function (a, b) { return a + b; }, 0));
+    var lunchPool = durations.map(function (_, i) { return i; }).filter(function (i) { return lunch[i] < 0; });
+    if (!lunchPool.length) lunchPool = durations.map(function (_, i) { return i; });
+    var overlapSum = lunchPool.reduce(function (a, i) { return a + overlaps[i]; }, 0);
+    var lunchWeights = lunchPool.map(function (i) { return overlapSum > 0 ? overlaps[i] : durations[i]; });
+    var breakPool = durations.map(function (_, i) { return i; }).filter(function (i) { return brk[i] < 0; });
+    if (!breakPool.length) breakPool = durations.map(function (_, i) { return i; });
+    var lunchShares = distribute(lunchRem, lunchWeights);
+    var lunchMap = {};
+    lunchPool.forEach(function (idx, k) { lunchMap[idx] = lunchShares[k]; });
+    var breakShares = distribute(breakRem, breakPool.map(function (i) { return durations[i]; }));
+    var breakMap = {};
+    breakPool.forEach(function (idx, k) { breakMap[idx] = breakShares[k]; });
+    return durations.map(function (_, i) {
+      return {
+        lunchMinutes: lunch[i] >= 0 ? lunch[i] : (lunchMap[i] || 0),
+        breakMinutes: brk[i] >= 0 ? brk[i] : (breakMap[i] || 0)
+      };
+    });
+  }
+
+  function lunchRulesOf(fallback, employers) {
+    // fallback: {deduct, lunchAfterHours}; employers: mapa id -> employer
+    var byEmployer = {};
+    Object.keys(employers || {}).forEach(function (id) {
+      var e = employers[id];
+      if (e && e.customLunch) byEmployer[id] = { deduct: !!e.deductLunch, thresholdMinutes: lunchThreshold(e.lunchAfterHours) };
+    });
+    var fb = { deduct: !!fallback.deductLunch, thresholdMinutes: lunchThreshold(fallback.lunchAfterHours) };
+    return { fallback: fb, byEmployer: byEmployer,
+      get: function (eid) { return byEmployer[eid] || fb; } };
+  }
+
+  function summarize(shifts, rules, wallOf) {
+    var gross = 0, lunchDed = 0, lunchCount = 0, brk = 0;
+    shifts.forEach(function (sh) {
+      var wall = wallOf ? !!wallOf[sh.employerId] : false;
+      var worked = workDuration({ startMs: sh.startMs, endMs: sh.endMs }, sh.segments, wall);
+      var rule = rules.get(sh.employerId || 0);
+      gross += worked;
+      if (worked > rule.thresholdMinutes) {
+        lunchCount++;
+        if (rule.deduct) lunchDed += LUNCH_DEDUCTION_MINUTES;
+      }
+      brk += Math.max(0, sh.breakMinutes || 0);
+    });
+    return { shiftCount: shifts.length, grossMinutes: gross, lunchDeductedMinutes: lunchDed, lunchBreakCount: lunchCount,
+      breakMinutes: brk, netMinutes: Math.max(0, gross - lunchDed - brk) };
+  }
+
+  function summarizeByTag(shifts, rules, window, onlySeparate, wallOf) {
+    var acc = {}, tagById = {};
+    shifts.forEach(function (s) {
+      var wall = wallOf ? !!wallOf[s.employerId] : false;
+      var worked = workDuration({ startMs: s.startMs, endMs: s.endMs }, s.segments, wall);
+      var rule = rules.get(s.employerId || 0);
+      var deducted = (rule.deduct && worked > rule.thresholdMinutes) ? LUNCH_DEDUCTION_MINUTES : 0;
+      var hasLunch = worked > rule.thresholdMinutes;
+      var tagged = {}, taggedLunch = {}, taggedBreak = {};
+      function addTag(tag, part, l, b) {
+        if (!tag) return;
+        tagById[tag.id] = tag;
+        if (onlySeparate && !tag.separateInSummary) return;
+        tagged[tag.id] = (tagged[tag.id] || 0) + part;
+        taggedLunch[tag.id] = (taggedLunch[tag.id] || 0) + l;
+        taggedBreak[tag.id] = (taggedBreak[tag.id] || 0) + b;
+      }
+      if (!s.segments || !s.segments.length) {
+        var gross = dur(s.startMs, s.endMs, wall);
+        (s.tags || []).forEach(function (tag) { addTag(tag, gross, deducted, Math.max(0, s.breakMinutes || 0)); });
+      } else {
+        var durations = s.segments.map(function (sg) { return dur(sg.startMs, sg.endMs, wall); });
+        var overlaps = s.segments.map(function (sg) {
+          return overlapMinutes(window, minuteOfDay(sg.startMs), minuteOfDay(sg.endMs));
+        });
+        var shares = attributeSegmentShares(durations, overlaps, deducted, Math.max(0, s.breakMinutes || 0),
+          s.segments.map(function (sg) { return sg.lunchMinutes == null ? AUTO : sg.lunchMinutes; }),
+          s.segments.map(function (sg) { return sg.breakMinutes == null ? AUTO : sg.breakMinutes; }));
+        s.segments.forEach(function (sg, idx) {
+          (sg.tags || []).forEach(function (tag) {
+            addTag(tag, durations[idx], shares[idx].lunchMinutes, shares[idx].breakMinutes);
+          });
+        });
+      }
+      Object.keys(tagged).forEach(function (tagId) {
+        var a = acc[tagId] || (acc[tagId] = { gross: 0, count: 0, lunchDed: 0, lunchN: 0, brk: 0 });
+        a.gross += tagged[tagId]; a.count++;
+        a.lunchDed += taggedLunch[tagId] || 0; a.brk += taggedBreak[tagId] || 0;
+        if (hasLunch) a.lunchN++;
+      });
+    });
+    return Object.keys(acc).map(function (tagId) {
+      var a = acc[tagId];
+      return { tag: tagById[tagId], shiftCount: a.count, grossMinutes: a.gross,
+        lunchDeductedMinutes: a.lunchDed, lunchBreakCount: a.lunchN, breakMinutes: a.brk,
+        netMinutes: Math.max(0, a.gross - a.lunchDed - a.brk) };
+    }).sort(function (x, y) {
+      return String(x.tag.name).localeCompare(String(y.tag.name), undefined, { sensitivity: "base" });
+    });
+  }
+
+  function summarizeByEmployer(shifts, employers, rules, wallOf) {
+    var acc = {};
+    shifts.forEach(function (s) {
+      var wall = wallOf ? !!wallOf[s.employerId] : false;
+      var worked = workDuration({ startMs: s.startMs, endMs: s.endMs }, s.segments, wall);
+      var rule = rules.get(s.employerId || 0);
+      var a = acc[s.employerId || 0] || (acc[s.employerId || 0] = { gross: 0, count: 0, lunchDed: 0, lunchN: 0, brk: 0 });
+      a.gross += worked; a.count++;
+      if (worked > rule.thresholdMinutes) { a.lunchN++; if (rule.deduct) a.lunchDed += LUNCH_DEDUCTION_MINUTES; }
+      a.brk += Math.max(0, s.breakMinutes || 0);
+    });
+    return Object.keys(acc).map(function (eid) {
+      var a = acc[eid], e = (employers || {})[eid];
+      return { employerId: eid, employerName: e ? e.name : "", employerColor: e ? e.color : 0,
+        shiftCount: a.count, grossMinutes: a.gross, lunchDeductedMinutes: a.lunchDed,
+        lunchBreakCount: a.lunchN, breakMinutes: a.brk, netMinutes: Math.max(0, a.gross - a.lunchDed - a.brk) };
+    }).sort(function (x, y) {
+      return String(x.employerName).localeCompare(String(y.employerName), undefined, { sensitivity: "base" }) || String(x.employerId).localeCompare(String(y.employerId));
+    });
+  }
+
+  function overlapMinutes(window, segStart, segEnd) {
+    // window: {startMinutes, endMinutes}; segment môže ísť cez polnoc.
+    function overlapOne(s, e) { return Math.max(0, Math.min(e, window.endMinutes) - Math.max(s, window.startMinutes)); }
+    if (segEnd >= segStart) return overlapOne(segStart, segEnd);
+    return overlapOne(segStart, 1440) + overlapOne(0, segEnd);
+  }
+
+  // ---- MonthPeriods (začiatok mesiaca 1..28) ----
+  function clampDay(v) { v = parseInt(v, 10); if (!isFinite(v)) return 1; return Math.min(28, Math.max(1, v)); }
+  function ymOf(date) { return { y: date.getFullYear(), m: date.getMonth() }; }
+  function ymKey(ym) { return ym.y + "-" + String(ym.m + 1).padStart(2, "0"); }
+  function ymAdd(ym, d) { var dt = new Date(ym.y, ym.m + d, 1); return { y: dt.getFullYear(), m: dt.getMonth() }; }
+  function monthStart(ym, day) { day = clampDay(day); return new Date(ym.y, ym.m, day); }
+  function monthEnd(ym, day) {
+    day = clampDay(day);
+    var next = ymAdd(ym, 1);
+    var end = new Date(next.y, next.m, day);
+    end.setDate(end.getDate() - 1);
+    end.setHours(23, 59, 59, 999);
+    return end;
+  }
+  function monthOf(date, day) {
+    day = clampDay(day);
+    var ym = ymOf(date);
+    if (date.getDate() >= day) return ym;
+    return ymAdd(ym, -1);
+  }
+
+  // ---- Format (decimalHours/durationCsv s '.' pre CSV!) ----
+  function pad2(n) { return (n < 10 ? "0" : "") + n; }
+  function fmtHhMm(totalMin) {
+    totalMin = Math.round(totalMin);
+    if (totalMin <= 0) return "—";
+    return Math.floor(totalMin / 60) + ":" + pad2(totalMin % 60);
+  }
+  function fmtHoursMinutes(totalMin) {
+    totalMin = Math.round(totalMin);
+    if (totalMin <= 0) return "—";
+    var h = Math.floor(totalMin / 60), m = totalMin % 60;
+    return m === 0 ? h + " h" : h + " h " + m + " min";
+  }
+  function decimalHours(totalMin, suffix, sep) {
+    sep = (sep === undefined) ? "," : sep;
+    var hundredths = Math.round(totalMin * 100 / 60);
+    var h = Math.floor(hundredths / 100), c = hundredths % 100;
+    return h + sep + String(c).padStart(2, "0") + (suffix || "");
+  }
+  function fmtDuration(totalMin, format) {
+    if (format === "hours_minutes") return fmtHoursMinutes(totalMin);
+    return decimalHours(totalMin, " h");
+  }
+  function durationCsv(totalMin, format) {
+    if (format === "hours_minutes") return Math.floor(totalMin / 60) + ":" + pad2(Math.round(totalMin % 60));
+    return decimalHours(totalMin, "", ".");
+  }
+  function money(amount) {
+    var r = Math.round(amount * 100) / 100;
+    try { return r.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+    catch (e) { return r.toFixed(2); }
+  }
+  function moneyCsv(v) { return (Math.round(v * 100) / 100).toFixed(2); }
+  function coordinates(lat, lon) {
+    if (lat == null || lon == null) return "";
+    function one(v, p, n) { return Math.abs(v).toFixed(4) + "° " + (v < 0 ? n : p); }
+    return one(lat, "N", "S") + ", " + one(lon, "E", "W");
+  }
+
+  // ---- Rounding (Nearest/Up/Down, krok 0/5/10/15/20/30) ----
+  function roundMinutes(minOfDay, step, mode) {
+    if (!step) return minOfDay;
+    var r;
+    if (mode === "up") r = Math.ceil(minOfDay / step) * step;
+    else if (mode === "down") r = Math.floor(minOfDay / step) * step;
+    else r = Math.round(minOfDay / step) * step;
+    if (r >= 1440) return 1440 - step;
+    return r;
+  }
+  function roundTime(h, m, step, mode) {
+    if (!step) return { h: h, m: m };
+    var r = roundMinutes(h * 60 + m, step, mode);
+    return { h: Math.floor(r / 60), m: r % 60 };
+  }
+  function employerRounding(employer, fallback) {
+    if (employer && employer.customRounding) return { step: employer.roundingMinutes || 0, mode: employer.roundingMode || "nearest" };
+    return fallback;
+  }
+
+  // ---- Earnings (port EarningsEngine + EarningsCalc) ----
+  function tagRateOf(tags) {
+    var best = 0;
+    (tags || []).forEach(function (t) { var r = Math.max(0, Number(t.rate) || 0); if (r > best) best = r; });
+    return best;
+  }
+  function employerRateOf(eid, employers, globalRate) {
+    var e = (employers || {})[eid];
+    var own = (e && e.customRate) ? (Number(e.rate) || 0) : 0;
+    return (own > 0 ? own : Math.max(0, Number(globalRate) || 0));
+  }
+  function tagRatesEffective(eid, employers, globalEnabled) {
+    var e = (employers || {})[eid];
+    if (e && e.customTagRates) return !!e.useTagRates;
+    return !!globalEnabled;
+  }
+  function shiftRatesEffective(eid, employers, globalEnabled) {
+    var e = (employers || {})[eid];
+    if (e && e.customShiftRates) return !!e.useShiftRates;
+    return !!globalEnabled;
+  }
+  function rateOfShift(shift, employers, globalRate, tagRates, shiftRates) {
+    if (shiftRates) { var own = Math.max(0, Number(shift.rate) || 0); if (own > 0) return own; }
+    if (tagRates) { var tr = tagRateOf(shift.tags); if (tr > 0) return tr; }
+    return employerRateOf(shift.employerId || 0, employers, globalRate);
+  }
+  function rateOfSegment(shift, segIdx, employers, globalRate, tagRates, shiftRates) {
+    var seg = shift.segments[segIdx];
+    if (shiftRates) {
+      var own = Math.max(0, Number(seg.rate) || 0);
+      if (own > 0) return own;
+      var shOwn = Math.max(0, Number(shift.rate) || 0);
+      if (shOwn > 0) return shOwn;
+    }
+    if (tagRates) {
+      var tr = tagRateOf(seg.tags);
+      if (tr > 0) return tr;
+      var sht = tagRateOf(shift.tags);
+      if (sht > 0) return sht;
+    }
+    return employerRateOf(shift.employerId || 0, employers, globalRate);
+  }
+  function surchargeOfInterval(start, end, rate, inputs) {
+    if (start >= end || !(rate > 0)) return 0;
+    var from = Math.min(1439, Math.max(0, inputs.nightFromMin == null ? 1320 : inputs.nightFromMin));
+    var to = Math.min(1439, Math.max(0, inputs.nightToMin == null ? 360 : inputs.nightToMin));
+    var sat = 0, sun = 0, night = 0;
+    var minute = Math.floor(start / 60000) * 60000;
+    while (minute < end) {
+      var d = new Date(minute);
+      if (d.getDay() === 6) sat++;
+      if (d.getDay() === 0) sun++;
+      var mod = d.getHours() * 60 + d.getMinutes();
+      var inNight = (from <= to) ? (mod >= from && mod < to) : (mod >= from || mod < to);
+      if (inNight) night++;
+      minute += 60000;
+    }
+    var base = (inputs.surchargeBase > 0) ? inputs.surchargeBase : rate;
+    return (sat / 60) * base * (inputs.saturdayPct || 0) / 100 +
+      (sun / 60) * base * (inputs.sundayPct || 0) / 100 +
+      (night / 60) * base * (inputs.nightPct || 0) / 100;
+  }
+  function earningsOfShift(shift, rules, window, employers, opts) {
+    // opts: {globalRate, tagRates, shiftRates, surcharges:{saturdayPct,...}, wall}
+    var tagR = tagRatesEffective(shift.employerId || 0, employers, opts.tagRates);
+    var shiftR = shiftRatesEffective(shift.employerId || 0, employers, opts.shiftRates);
+    var rule = rules.get(shift.employerId || 0);
+    var wall = !!opts.wall;
+    if (!shift.segments || !shift.segments.length) {
+      var net = netDuration(shift.startMs, shift.endMs, rule, shift.breakMinutes, [], wall);
+      var rate = rateOfShift(shift, employers, opts.globalRate, tagR, shiftR);
+      if (!(rate > 0)) return { base: 0, surcharges: 0, gross: 0 };
+      var base = (net / 60) * rate;
+      var sur = surchargeOfInterval(shift.startMs, shift.endMs, rate, opts.surcharges || {});
+      return { base: base, surcharges: sur, gross: base + sur };
+    }
+    var durations = shift.segments.map(function (sg) { return dur(sg.startMs, sg.endMs, wall); });
+    var deducted = lunchDeduction(shift.startMs, shift.endMs, rule, shift.segments, wall);
+    var overlaps = shift.segments.map(function (sg) {
+      return overlapMinutes(window, minuteOfDay(sg.startMs), minuteOfDay(sg.endMs));
+    });
+    var shares = attributeSegmentShares(durations, overlaps, deducted, Math.max(0, shift.breakMinutes || 0),
+      shift.segments.map(function (sg) { return sg.lunchMinutes == null ? AUTO : sg.lunchMinutes; }),
+      shift.segments.map(function (sg) { return sg.breakMinutes == null ? AUTO : sg.breakMinutes; }));
+    var b = 0, s = 0;
+    shift.segments.forEach(function (sg, i) {
+      var r = rateOfSegment(shift, i, employers, opts.globalRate, tagR, shiftR);
+      if (!(r > 0)) return;
+      var netS = Math.max(0, durations[i] - shares[i].lunchMinutes - shares[i].breakMinutes);
+      b += (netS / 60) * r;
+      s += surchargeOfInterval(sg.startMs, sg.endMs, r, opts.surcharges || {});
+    });
+    return { base: b, surcharges: s, gross: b + s };
+  }
+  function earningsTotals(shifts, rules, window, employers, opts) {
+    var b = 0, s = 0;
+    shifts.forEach(function (sh) {
+      var e = earningsOfShift(sh, rules, window, employers, opts);
+      b += e.base; s += e.surcharges;
+    });
+    return { base: b, surcharges: s, gross: b + s };
+  }
+  function earningsByTag(tagSummaries, employers, globalRate) {
+    return tagSummaries.map(function (sm) {
+      var own = Math.max(0, Number(sm.tag.rate) || 0);
+      var rate = own > 0 ? own : employerRateOf(sm.tag.employerId || 0, employers, globalRate);
+      return { tag: sm.tag, rate: rate, base: (sm.netMinutes / 60) * rate };
+    });
+  }
+  function payrollFromGross(gross, surcharges, p) {
+    // p: {allowance, taxMode, flatRate, brackets:[{limit,rate}], health, social, fixed, fixedMode}
+    var fixed = Math.max(0, Number(p.fixed) || 0);
+    var withFixed = (p.fixedMode === "add") ? gross + fixed : gross;
+    var taxable = Math.max(0, withFixed - Math.max(0, Number(p.allowance) || 0));
+    var tax;
+    if (p.taxMode === "progressive" && p.brackets && p.brackets.length) {
+      tax = 0; var lower = 0;
+      var sorted = p.brackets.slice().sort(function (a, b) { return a.limit - b.limit; });
+      sorted.forEach(function (br) {
+        if (taxable <= lower) return;
+        tax += (Math.min(taxable, br.limit) - lower) * br.rate / 100;
+        lower = br.limit;
+      });
+      if (taxable > lower && sorted.length) tax += (taxable - lower) * sorted[sorted.length - 1].rate / 100;
+    } else {
+      tax = taxable * Math.min(100, Math.max(0, Number(p.flatRate) || 0)) / 100;
+    }
+    var health = withFixed * Math.min(100, Math.max(0, Number(p.health) || 0)) / 100;
+    var social = withFixed * Math.min(100, Math.max(0, Number(p.social) || 0)) / 100;
+    var netBefore = withFixed - tax - health - social;
+    var net = (p.fixedMode === "add") ? netBefore : netBefore - fixed;
+    return { gross: withFixed, taxable: taxable, tax: tax, health: health, social: social, net: net, surcharges: surcharges, fixed: fixed };
+  }
+
+  // ---- OldShifts (hranica = začiatok dňa v lokálnej zóne, porovnáva sa start) ----
+  function cutoffMillis(dateIso) {
+    var d = new Date(dateIso + "T00:00:00");
+    return d.getTime();
+  }
+  function oldShiftsPreview(shifts, cutoff) {
+    var old = shifts.filter(function (s) { return s.startMs < cutoff; });
+    var minutes = old.reduce(function (a, s) { return a + Math.max(0, Math.round((s.endMs - s.startMs) / 60000)); }, 0);
+    return { count: old.length, minutes: minutes };
+  }
+
+  var PRESETS = ["#1565C0", "#2E7D32", "#C62828", "#EF6C00", "#6A1B9A", "#00838F",
+    "#AD1457", "#F9A825", "#4527A0", "#558B2F", "#4E342E", "#616161"];
+  function parseHex(text) {
+    var c = String(text || "").trim().replace(/^#/, "");
+    if (c.length !== 6 && c.length !== 8) return null;
+    if (!/^[0-9a-fA-F]+$/.test(c)) return null;
+    return "#" + c.toUpperCase();
+  }
+
+  return {
+    LUNCH_DEDUCTION_MINUTES: LUNCH_DEDUCTION_MINUTES, AUTO: AUTO,
+    durationMinutes: durationMinutes, wallDurationMinutes: wallDurationMinutes,
+    workDuration: workDuration, lunchDeduction: lunchDeduction, totalBreak: totalBreak, netDuration: netDuration,
+    minuteOfDay: minuteOfDay, distribute: distribute, attributeSegmentShares: attributeSegmentShares,
+    lunchRulesOf: lunchRulesOf, lunchThreshold: lunchThreshold,
+    summarize: summarize, summarizeByTag: summarizeByTag, summarizeByEmployer: summarizeByEmployer,
+    overlapMinutes: overlapMinutes,
+    clampDay: clampDay, ymKey: ymKey, ymAdd: ymAdd, ymOf: ymOf, monthStart: monthStart, monthEnd: monthEnd, monthOf: monthOf,
+    pad2: pad2, fmtHhMm: fmtHhMm, fmtHoursMinutes: fmtHoursMinutes, decimalHours: decimalHours,
+    fmtDuration: fmtDuration, durationCsv: durationCsv, money: money, moneyCsv: moneyCsv, coordinates: coordinates,
+    roundMinutes: roundMinutes, roundTime: roundTime, employerRounding: employerRounding,
+    earningsOfShift: earningsOfShift, earningsTotals: earningsTotals, earningsByTag: earningsByTag, payrollFromGross: payrollFromGross,
+    cutoffMillis: cutoffMillis, oldShiftsPreview: oldShiftsPreview,
+    PRESETS: PRESETS, parseHex: parseHex
+  };
+})();
