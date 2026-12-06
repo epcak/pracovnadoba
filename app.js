@@ -246,8 +246,12 @@
   var LANGS = ["sk", "cs", "de", "en", "es", "fr", "hr", "hu", "it", "nl", "pl", "pt", "ro", "sl", "uk"];
   function applyTheme() {
     var th = state.settings.theme || "system";
-    document.documentElement.dataset.theme = (th === "system") ? "" : th;
-    if (th === "") delete document.documentElement.dataset.theme;
+    // "system" nesmie nechať prázdny atribút — <html data-theme=""> by inak
+    // sedel na selektor [data-theme] a bindNastavenia by si ho priviazal ako
+    // chip (klik kdekoľvek na stránke by spálil render storm — atribút
+    // prežije každý innerHTML, handlery sa hromadia).
+    if (th === "system") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = th;
     document.documentElement.style.setProperty("--primary", state.settings.accent || "#1565C0");
   }
 
@@ -2120,7 +2124,11 @@
         }).then(function () { render(); toast(S("web_language_saved", "")); });
       });
     });
-    document.querySelectorAll("[data-theme]").forEach(function (b) {
+    // Len čipy v rámci #pd-app: [data-theme] bez obmedzenia by chytil aj
+    // <html data-theme="..."> (ten atribút drží CSS motívu) a priviazal by
+    // handler na element, ktorý prežije každý render — handlery by sa
+    // hromadili a každý klik na stránke by spálil render storm.
+    document.querySelectorAll("#pd-app [data-theme]").forEach(function (b) {
       b.addEventListener("click", function () {
         collectGeneralSilent();
         collectEarnSilent();
