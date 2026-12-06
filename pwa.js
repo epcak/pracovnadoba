@@ -146,7 +146,7 @@
     supported: function () { return ("Notification" in window); },
     permission: function () { return ("Notification" in window) ? Notification.permission : "denied"; },
     settings: loadNotif,
-    setSettings: function (patch) { var o = loadNotif(); for (var k in patch) o[k] = patch[k]; saveNotif(o); scheduleReminders(); },
+    setSettings: function (patch) { var o = loadNotif(); for (var k in patch) o[k] = patch[k]; saveNotif(o); ensurePoll(); },
     requestPermission: function () {
       if (!("Notification" in window)) return Promise.resolve("denied");
       try { return Notification.requestPermission(); } catch (e) { return Promise.resolve("denied"); }
@@ -183,9 +183,14 @@
       actions: options.actions || []
     };
     if (options.requireInteraction) opts.requireInteraction = true;
-    if (navigator.serviceWorker && navigator.serviceWorker.ready) {
-      return navigator.serviceWorker.ready.then(function (reg) { return reg.showNotification(title, opts); })
-        .catch(function () { return basicNotification(title, opts); });
+    // getRegistration(), nie ready: `ready` NIKDY nevyrieši, keď service
+    // worker nie je registrovaný (Firefox s vypnutými SW, privátny režim) —
+    // notifikácia by visela navecky namiesto padu na page-context fallback.
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+      return navigator.serviceWorker.getRegistration().then(function (reg) {
+        if (reg && reg.showNotification) return reg.showNotification(title, opts);
+        return basicNotification(title, opts);
+      }).catch(function () { return basicNotification(title, opts); });
     }
     return basicNotification(title, opts);
   }
@@ -198,56 +203,142 @@
   window.pdSetBadge = function (n) { try { if (navigator.setAppBadge) navigator.setAppBadge(n); } catch (e) {} };
   window.pdClearBadge = function () { try { if (navigator.clearAppBadge) navigator.clearAppBadge(); } catch (e) {} };
 
+  // ---- Plánovač pripomienok (odolný voči tlmeniu timerov na pozadí) ----
+  // Firefox na Androide (a Chrome pri dlhom pozadí) tlmí/mrazí setTimeout:
+  // dlhý presný časovač tiká neskoro alebo vôbec. Preto nerobíme jeden
+  // „vystrel presne na čas", ale krátky polling s kontrolou času:
+  //   1. slot sa označí za zapálený až PRI vypálení (localStorage — prežije
+  //      aj reload stránky), takže meškanie nespôsobí duplicitu ani preskočenie;
+  //   2. meškanie do GRACE_MIN minút sa doženie (notifícia príde neskôr, nie
+  //      nikdy); staršie sloty sa potichu zahodia;
+  //   3. koniec zmeny je tiež v localStorage — prežije reload aj preklopenie
+  //      do pozadia, čo samostatný setTimeout nezvládol.
   var reminderTimer = null;
+  var GRACE_MIN = 60; // neskoro zaplatená pripomienka ≤ 60 min, potom preskočiť
+  var FIRED_KEY = "pd_reminder_fired";
+  var ENDS_KEY = "pd_shift_ends";
+
   function isMuted(now) { return loadNotif().mutedUntil && loadNotif().mutedUntil > now; }
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
   function isoDay(d) { var x = d.getDay(); return x === 0 ? 7 : x; }
-  function nextReminderMs(times, days, now) {
-    for (var off = 0; off < 8; off++) {
-      var day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + off);
-      if (days.indexOf(isoDay(day)) < 0) continue;
-      var sorted = times.slice().sort(function (a, b) { return a - b; });
-      for (var i = 0; i < sorted.length; i++) {
-        var cand = new Date(day.getFullYear(), day.getMonth(), day.getDate(), Math.floor(sorted[i] / 60), sorted[i] % 60, 0, 0);
-        if (cand.getTime() > now.getTime()) return cand.getTime();
-      }
-    }
-    return null;
+  function dayKey(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
+  function loadFired() {
+    try { var o = JSON.parse(localStorage.getItem(FIRED_KEY) || "{}"); return (o && typeof o === "object") ? o : {}; }
+    catch (e) { return {}; }
   }
+  function saveFired(o) { try { localStorage.setItem(FIRED_KEY, JSON.stringify(o)); } catch (e) {} }
+  function loadEnds() {
+    try { var o = JSON.parse(localStorage.getItem(ENDS_KEY) || "{}"); return (o && typeof o === "object") ? o : {}; }
+    catch (e) { return {}; }
+  }
+  function saveEnds(o) { try { localStorage.setItem(ENDS_KEY, JSON.stringify(o)); } catch (e) {} }
+
+  function canNotify() {
+    return ("Notification" in window) && Notification.permission === "granted";
+  }
+
   function fireReminder() {
     if (isMuted(Date.now())) return;
-    var o = loadNotif();
-    if (!o.enabled) return;
     showNotification(T("reminder_notification_title", "Pripomenutie zmeny"), {
       body: T("reminder_notification_text", "Nezabudnite si zapísať začiatok a koniec zmeny."),
       tag: "pd-reminder", url: "./#prehlad",
       actions: [{ action: "add", title: T("web_add_shift", "Pridať zmenu") }, { action: "dismiss", title: T("cancel", "Zavrieť") }]
     });
   }
-  function scheduleReminders() {
+  function fireShiftEnd() {
+    if (isMuted(Date.now())) return;
+    showNotification(T("shift_end_notification_title", "Koniec zmeny"), {
+      body: T("shift_end_notification_text", "Zmena sa skončila."),
+      tag: "pd-shift-end", url: "./#prehlad"
+    });
+  }
+
+  // Jedna tick-funkcia: pripomienky aj koniec zmeny. Vrátila true, keď niečo
+  // zapálila — len na logovanie, tikaj ďalej vždy.
+  function checkDue() {
+    var o = loadNotif();
+    if (!o.enabled) return;
+    var now = new Date();
+    var dk = dayKey(now);
+    var due = now.getHours() * 60 + now.getMinutes();
+    if (canNotify()) {
+      // Pripomienky: slot dnešného dňa, ktorý už nastal, ešte nezapálený
+      // a nie je starší ako GRACE_MIN (staršie = appka bola zatvorená dlho).
+      if (o.days.indexOf(isoDay(now)) >= 0) {
+        var fired = loadFired();
+        var dirty = false;
+        for (var k in fired) { if (k.indexOf(dk + ":") !== 0) { delete fired[k]; dirty = true; } } // staré dni von
+        for (var i = 0; i < o.times.length; i++) {
+          var m = o.times[i];
+          var key = dk + ":" + m;
+          if (due >= m && due < m + GRACE_MIN && !fired[key]) {
+            fired[key] = 1; dirty = true;
+            fireReminder();
+          }
+        }
+        if (dirty) saveFired(fired);
+      }
+      // Koniec zmeny: v localStorage, zapálime raz, staré záznamy zametať.
+      var ends = loadEnds(), edirty = false, nowMs = Date.now();
+      for (var eKey in ends) {
+        var endMs = Number(ends[eKey]);
+        if (!isFinite(endMs) || endMs < nowMs - 2 * 86400000) { delete ends[eKey]; edirty = true; continue; }
+        if (endMs <= nowMs && nowMs - endMs < GRACE_MIN * 60000) {
+          delete ends[eKey]; edirty = true;
+          fireShiftEnd();
+        }
+      }
+      if (edirty) saveEnds(ends);
+    }
+  }
+
+  // Kadencia: priblíži sa k slotu presne (do 65 s pred ním tick na čas slotu),
+  // inak každú minútu. Pri tlmení na pozadí prehliadač tick predĺži — to je OK,
+  // kontrola času slot doženie (do grace) alebo zahodí.
+  function nextDelayMs() {
+    var o = loadNotif();
+    var now = new Date();
+    // Blízky koniec zmeny ticka presne (ako slot pripomienky).
+    if (o.enabled && canNotify()) {
+      var ends = loadEnds(), nowMs = Date.now(), nextEnd = Infinity;
+      for (var k in ends) {
+        var endMs = Number(ends[k]);
+        if (isFinite(endMs) && endMs > nowMs && endMs < nextEnd) nextEnd = endMs;
+      }
+      if (nextEnd - nowMs <= 65000) return Math.max(500, nextEnd - nowMs + 500);
+    }
+    if (o.enabled && o.days.indexOf(isoDay(now)) >= 0 && canNotify()) {
+      var cur = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+      var sorted = o.times.slice().sort(function (a, b) { return a - b; });
+      for (var i = 0; i < sorted.length; i++) {
+        if (sorted[i] > cur) {
+          var toSlot = (sorted[i] - cur) * 60000;
+          if (toSlot <= 65000) return Math.max(500, Math.round(toSlot) + 500);
+          break;
+        }
+      }
+    }
+    return 60000;
+  }
+  function schedulePoll() {
     if (reminderTimer) { clearTimeout(reminderTimer); reminderTimer = null; }
     var o = loadNotif();
-    if (!o.enabled || !("Notification" in window) || Notification.permission !== "granted") return;
-    if (isMuted(Date.now())) return;
-    var next = nextReminderMs(o.times, o.days, new Date());
-    if (next == null) return;
-    var delay = Math.max(1000, next - Date.now());
-    reminderTimer = setTimeout(function () { fireReminder(); scheduleReminders(); }, Math.min(delay, 6 * 60 * 60 * 1000));
+    if (!o.enabled) return;
+    reminderTimer = setTimeout(function () { reminderTimer = null; checkDue(); schedulePoll(); }, nextDelayMs());
   }
-  window.pdScheduleReminders = scheduleReminders;
-  window.pdCheckReminders = scheduleReminders;
+  // Verejné API — mená zostávajú (app.js aj SW ich volajú).
+  function ensurePoll() { checkDue(); schedulePoll(); }
+  window.pdScheduleReminders = ensurePoll;
+  window.pdCheckReminders = ensurePoll;
   window.pdScheduleShiftEnd = function (endMs) {
     var o = loadNotif();
     if (!o.enabled || !o.endEnabled) return;
-    if (!("Notification" in window) || Notification.permission !== "granted") return;
-    var delay = endMs - Date.now();
-    if (delay <= 0) return;
-    setTimeout(function () {
-      if (isMuted(Date.now())) return;
-      showNotification(T("shift_end_notification_title", "Koniec zmeny"), {
-        body: T("shift_end_notification_text", "Zmena sa skončila."),
-        tag: "pd-shift-end", url: "./#prehlad"
-      });
-    }, Math.min(delay, 2147000000));
+    endMs = Number(endMs);
+    if (!isFinite(endMs) || endMs <= Date.now()) return;
+    var e = loadEnds();
+    e[String(Math.round(endMs))] = endMs;
+    saveEnds(e);
+    ensurePoll();
   };
   window.pdShowOngoing = function (info) {
     info = info || {};
@@ -266,7 +357,13 @@
     if (window.pdClearBadge) window.pdClearBadge();
   };
   window.PD_NOTIFICATION_URL = "./#prehlad";
-  if (document.readyState !== "loading") scheduleReminders();
-  else document.addEventListener("DOMContentLoaded", scheduleReminders);
-  window.addEventListener("focus", scheduleReminders);
+  function pollNow() { if (window.pdScheduleReminders) window.pdScheduleReminders(); }
+  if (document.readyState !== "loading") pollNow();
+  else document.addEventListener("DOMContentLoaded", pollNow);
+  window.addEventListener("focus", pollNow);
+  // Návrat na viditeľnú kartu: prehliadač mrazený timer dololuje — slot
+  // v grace sa doženie hneď, nie až po ďalšom tiku.
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") pollNow();
+  });
 })();
