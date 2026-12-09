@@ -12,6 +12,8 @@
 }
 :root[data-theme="light"]{color-scheme:light;--bg:#f3f6fa;--card:#fff;--fg:#141a22;--muted:#5a6473;--line:#e3e8ef;--shadow:0 1px 2px rgba(16,24,40,.05),0 2px 8px rgba(16,24,40,.05)}
 :root[data-theme="dark"]{color-scheme:dark;--bg:#0d1826;--card:#16212f;--fg:#e9eef6;--muted:#a3b0c2;--line:#2a3849;--shadow:0 1px 2px rgba(0,0,0,.35),0 3px 12px rgba(0,0,0,.25)}
+:root[data-theme="amoled"]{color-scheme:dark;--bg:#000;--card:#0b0b0b;--fg:#e9eef6;--muted:#98a2b0;--line:#1e1e1e;
+  --shadow:0 1px 2px rgba(0,0,0,.6);--primary-soft:color-mix(in srgb,var(--primary) 16%,transparent)}
 *{box-sizing:border-box}
 body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg);
   padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
@@ -111,6 +113,58 @@ html.pd-offline::before{content:"Offline";position:fixed;top:env(safe-area-inset
 .pd-rem-del{background:none;border:none;color:inherit;font:inherit;font-weight:700;cursor:pointer;padding:0 0 0 2px;line-height:1}
 /* Tabuľka súhrnu na úzkom displeji: roluje v rámci karty, neroztiahne stránku. */
 .tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+
+/* Zbaliteľné kategórie nastavení (<details>, predvolene zbalené). */
+details.card.set{padding:0}
+details.card.set>summary{list-style:none;display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:14px;cursor:pointer;font-weight:600;font-size:1.05rem;user-select:none}
+details.card.set>summary::-webkit-details-marker{display:none}
+details.card.set>summary:focus-visible{outline:2px solid var(--primary);outline-offset:-2px;border-radius:var(--radius)}
+details.card.set>summary .chev{width:10px;height:10px;flex-shrink:0;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);
+  transform:rotate(45deg);transition:transform .15s;margin-right:4px}
+details.card.set[open]>summary .chev{transform:rotate(225deg)}
+details.card.set[open]>summary{border-bottom:1px solid var(--line)}
+details.card.set>.setbody{padding:0 14px 14px}
+/* Rozbalená: medzera pod čiarou pod nadpisom (zabalenej chýba). */
+details.card.set[open]>.setbody{padding-top:10px}
+details.card.set>.setbody h3:first-child{margin-top:8px}
+
+/* Ciferníkový výber času (Material TimePicker štýl). */
+.pd-timepick-wrap{position:fixed;inset:0;background:rgba(10,14,20,.55);z-index:10020;display:flex;align-items:center;justify-content:center;padding:16px}
+.pd-timepick{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);
+  width:min(340px,92vw);padding:16px}
+.pd-timepick h3{margin:0 0 8px;font-size:1rem}
+.pd-timeval{text-align:center;font-size:2rem;font-variant-numeric:tabular-nums;margin:2px 0 8px;display:flex;align-items:center;justify-content:center;gap:2px}
+.pd-timeval .sel{color:var(--primary);font-weight:700}
+.pd-timeval input{width:64px;text-align:center;font-size:2rem;padding:2px 0;border:none;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--fg);font-variant-numeric:tabular-nums;font-weight:700}
+.pd-timeval input:focus{outline:none;border-bottom-color:var(--primary)}
+.pd-dial{width:min(280px,80vw);display:block;margin:0 auto;touch-action:none;user-select:none}
+.pd-dial-face{fill:var(--bg);stroke:var(--line)}
+.pd-dial-num{fill:var(--fg);font-size:13px;font-weight:500}
+.pd-dial-num.cur{fill:var(--primary);font-weight:700}
+.pd-dial-tick{stroke:var(--muted);stroke-width:1.4}
+.pd-dial-tick.fine{stroke:var(--line);stroke-width:1}
+.pd-dial-hand{stroke:var(--primary);stroke-width:2.5;stroke-linecap:round}
+.pd-dial-knob{fill:var(--primary);opacity:.35}
+.pd-dial-dot{fill:var(--primary)}
+
+/* Pripomienka zálohy — priehľadné okno cez obrazovku. */
+.pd-backup-overlay{position:fixed;inset:0;background:rgba(10,14,20,.55);z-index:10030;display:flex;align-items:center;justify-content:center;padding:16px}
+.pd-backup-card{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);
+  width:min(360px,92vw);padding:16px}
+.pd-backup-card h3{margin:0 0 6px;font-size:1.05rem}
+
+/* Úvodný sprievodca — 5 krokov, predvolene cez celú obrazovku. */
+.pd-wizard-overlay{position:fixed;inset:0;background:rgba(10,14,20,.6);z-index:10035;display:flex;align-items:center;justify-content:center;padding:16px}
+.pd-wizard-card{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);
+  width:min(420px,94vw);padding:16px 18px}
+.pd-wizard-card h3{margin:0;font-size:1.05rem}
+.pd-wizard-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.pd-wizard-dots{display:flex;gap:6px;margin:12px 0 4px}
+.pd-wizard-dots span{width:8px;height:8px;border-radius:50%;background:var(--line)}
+.pd-wizard-dots span.on{background:var(--primary)}
+.pd-wizard-step{color:var(--muted);font-size:.82rem;margin-bottom:6px}
+.pd-wizard-card .hint{margin:4px 0 6px}
 footer.appfoot{color:var(--muted);font-size:.8rem;text-align:center;margin:26px 0 10px;line-height:1.5}
 
 /* Grafy (SVG, bez knižníc). */
