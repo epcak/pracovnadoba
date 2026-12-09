@@ -67,8 +67,10 @@ var PDI18n = (function () {
   }
   function setLang(lang) {
     lang = normLang(lang);
-    try { localStorage.setItem("pd_lang", lang); } catch (e) {}
     return ensure(lang).then(function () {
+      // Ulož aktuálne vyriešený jazyk (nie vstup) — inak by nepodporovaná
+      // voľka refetchla 404 pri každom načítaní.
+      try { localStorage.setItem("pd_lang", current); } catch (e) {}
       document.documentElement.lang = current;
       listeners.forEach(function (fn) { try { fn(current); } catch (e) {} });
     });

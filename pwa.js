@@ -5,6 +5,7 @@
  */
 (function () {
   var deferredPrompt = null;
+  var swVersion = ""; // odpovie sw.js na GET_VERSION; ukáže sa v „O aplikácii“
 
   function isStandalone() {
     return (window.matchMedia && (window.matchMedia("(display-mode: standalone)").matches ||
@@ -22,6 +23,10 @@
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
       navigator.serviceWorker.register("sw.js").then(function (reg) {
+        // Spýtaj sa aktívneho workera na verziu (O aplikácii / banner).
+        if (navigator.serviceWorker.controller) {
+          try { navigator.serviceWorker.controller.postMessage({ type: "GET_VERSION" }); } catch (e) {}
+        }
         reg.addEventListener("updatefound", function () {
           var nw = reg.installing;
           if (!nw) return;
@@ -37,6 +42,7 @@
     });
     navigator.serviceWorker.addEventListener("message", function (event) {
       var msg = event.data || {};
+      if (msg.type === "VERSION" && msg.version) { swVersion = String(msg.version); window.pdVersion = swVersion; }
       if (msg.type === "pd-check-reminders" && window.pdCheckReminders) window.pdCheckReminders();
       if (msg.type === "pd-offline-sync" && window.pdOnOfflineSync) window.pdOnOfflineSync();
       if (msg.type === "pd-notification-action") {
@@ -71,16 +77,17 @@
     btn.className = "btn small";
     btn.textContent = (window.PDI18n ? PDI18n.tr("web_reload", "Obnoviť") : "Obnoviť");
     btn.addEventListener("click", function () {
-      if ("serviceWorker" in navigator) {
-        navigator.serviceWorker.getRegistration().then(function (reg) {
-          if (reg && reg.waiting) {
-            reg.waiting.postMessage({ type: "SKIP_WAITING" });
-            // Nový worker preberie riadenie; reload až po ňom, nie hneď —
-            // inak by stránka načítala ešte starý kód z cache.
-            setTimeout(function () { window.location.reload(); }, 600);
-          } else window.location.reload();
-        });
-      } else window.location.reload();
+      if (!("serviceWorker" in navigator)) { window.location.reload(); return; }
+      navigator.serviceWorker.getRegistration().then(function (reg) {
+        if (!reg || !reg.waiting) { window.location.reload(); return; }
+        // Reload až keď nový worker naozaj prevezme riadenie; inak by stránka
+        // znova načítala starý kód z cache. Klik je používateľova voľba, takže
+        // reload pri zmene riadenia nezahodí rozpísaný formulár.
+        navigator.serviceWorker.addEventListener("controllerchange", function () {
+          window.location.reload();
+        }, { once: true });
+        reg.waiting.postMessage({ type: "SKIP_WAITING" });
+      }).catch(function () { window.location.reload(); });
     });
     b.appendChild(msg); b.appendChild(btn);
     document.body.appendChild(b);
@@ -122,6 +129,22 @@
     { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
   };
 
+  // Odkaz na natívnu Android APK (len keď je detekovaný Android a appka nie
+  // je nainštalovaná). Na github.io sa repo odvodí z URL — odkazuje na
+  // GitHub Releases toho istého repozitára; na vlastnej doméne sa dá cieľ
+  // nastaviť konštantou window.PD_APK_URL (null = skryť karta).
+  window.pdApkUrl = function () {
+    if (window.PD_APK_URL !== undefined) return window.PD_APK_URL || null;
+    if (!/Android/i.test(navigator.userAgent || "")) return null;
+    var host = location.hostname || "";
+    if (/(^|\.)github\.io$/.test(host)) {
+      var seg = (location.pathname || "/").split("/").filter(Boolean);
+      if (seg.length) return "https://github.com/" + host.split(".")[0] + "/" + seg[0] + "/releases/latest";
+      return null;
+    }
+    return null;
+  };
+
   var NOTIF_KEY = "pd_notifications";
   var DEFAULT_DAYS = [1, 2, 3, 4, 5];
   var DEFAULT_TIMES = [18 * 60];
@@ -160,6 +183,12 @@
       });
     },
     disable: function () { this.setSettings({ enabled: false }); },
+    // Stlmenie (DND): do mutedUntil žiadne pripomienky ani koniec zmeny.
+    muted: function () { return isMuted(Date.now()); },
+    muteFor: function (minutes) {
+      this.setSettings({ mutedUntil: Date.now() + Math.max(1, Number(minutes) || 60) * 60000 });
+    },
+    unmute: function () { this.setSettings({ mutedUntil: 0 }); },
     test: function () {
       return this.requestPermission().then(function (perm) {
         if (perm !== "granted") return perm;
@@ -183,6 +212,7 @@
       actions: options.actions || []
     };
     if (options.requireInteraction) opts.requireInteraction = true;
+    if (options.silent) opts.silent = true;
     // getRegistration(), nie ready: `ready` NIKDY nevyrieši, keď service
     // worker nie je registrovaný (Firefox s vypnutými SW, privátny režim) —
     // notifikácia by visela navecky namiesto padu na page-context fallback.
@@ -218,7 +248,7 @@
   var FIRED_KEY = "pd_reminder_fired";
   var ENDS_KEY = "pd_shift_ends";
 
-  function isMuted(now) { return loadNotif().mutedUntil && loadNotif().mutedUntil > now; }
+  function isMuted(now) { var m = loadNotif().mutedUntil; return !!m && m > now; }
   function pad(n) { return (n < 10 ? "0" : "") + n; }
   function isoDay(d) { var x = d.getDay(); return x === 0 ? 7 : x; }
   function dayKey(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
@@ -253,42 +283,59 @@
     });
   }
 
-  // Jedna tick-funkcia: pripomienky aj koniec zmeny. Vrátila true, keď niečo
-  // zapálila — len na logovanie, tikaj ďalej vždy.
+  // Jedna tick-funkcia: pripomienky aj koniec zmeny. Zápis do localStorage je
+  // synchronný pred awaitmi, takže opakované tiky nemôžu dvojfajriť.
   function checkDue() {
     var o = loadNotif();
     if (!o.enabled) return;
+    var muted = isMuted(Date.now());
     var now = new Date();
     var dk = dayKey(now);
     var due = now.getHours() * 60 + now.getMinutes();
     if (canNotify()) {
-      // Pripomienky: slot dnešného dňa, ktorý už nastal, ešte nezapálený
-      // a nie je starší ako GRACE_MIN (staršie = appka bola zatvorená dlho).
-      if (o.days.indexOf(isoDay(now)) >= 0) {
-        var fired = loadFired();
-        var dirty = false;
-        for (var k in fired) { if (k.indexOf(dk + ":") !== 0) { delete fired[k]; dirty = true; } } // staré dni von
+      // Pripomienky: sloty dneška aj včera (23:50 + 60 min grace môže za
+      // polnoc). Slot sa označí za zapálený AŽ keď nie je stlmené — inak by
+      // stlmenie slot spotrebovalo a pripomienka by sa nedorozumela nikdy.
+      var fired = loadFired();
+      var dirty = false;
+      var y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+      var yk = dayKey(y);
+      for (var k in fired) {
+        if (k.indexOf(dk + ":") !== 0 && k.indexOf(yk + ":") !== 0) { delete fired[k]; dirty = true; }
+      }
+      var days = o.days.indexOf(isoDay(now)) >= 0;
+      var ydays = o.days.indexOf(isoDay(y)) >= 0;
+      for (var di = 0; di < 2; di++) {
+        var dayDk = di === 0 ? yk : dk, dayOk = di === 0 ? ydays : days;
+        var abs = due + (di === 0 ? 1440 : 0); // minúty od polnoci včera
+        if (!dayOk) continue;
         for (var i = 0; i < o.times.length; i++) {
           var m = o.times[i];
-          var key = dk + ":" + m;
-          if (due >= m && due < m + GRACE_MIN && !fired[key]) {
+          var key = dayDk + ":" + m;
+          if (abs >= m && abs < m + GRACE_MIN && !fired[key]) {
+            if (muted) continue; // stlmené — slot nech žiť, môže vyjsť po skončení stlmenia (v grace)
             fired[key] = 1; dirty = true;
             fireReminder();
           }
         }
-        if (dirty) saveFired(fired);
       }
+      if (dirty) saveFired(fired);
       // Koniec zmeny: v localStorage, zapálime raz, staré záznamy zametať.
-      var ends = loadEnds(), edirty = false, nowMs = Date.now();
-      for (var eKey in ends) {
-        var endMs = Number(ends[eKey]);
-        if (!isFinite(endMs) || endMs < nowMs - 2 * 86400000) { delete ends[eKey]; edirty = true; continue; }
-        if (endMs <= nowMs && nowMs - endMs < GRACE_MIN * 60000) {
-          delete ends[eKey]; edirty = true;
-          fireShiftEnd();
+      // endEnabled rozhoduje pri vypálení (nie len pri plánovaní), takže
+      // zapnutie/vypnutie prepínača pôsobí aj na už naplánované konce.
+      if (o.endEnabled) {
+        var ends = loadEnds(), edirty = false, nowMs = Date.now();
+        for (var eKey in ends) {
+          var endMs = Number(ends[eKey]);
+          if (!isFinite(endMs) || endMs < nowMs - 2 * 86400000) { delete ends[eKey]; edirty = true; continue; }
+          if (endMs <= nowMs && nowMs - endMs < GRACE_MIN * 60000) {
+            if (muted) continue; // stlmené — záznam zostáva, doženie sa po stlmení
+            delete ends[eKey]; edirty = true;
+            fireShiftEnd();
+          }
         }
+        if (edirty) saveEnds(ends);
       }
-      if (edirty) saveEnds(ends);
     }
   }
 
@@ -307,7 +354,8 @@
       }
       if (nextEnd - nowMs <= 65000) return Math.max(500, nextEnd - nowMs + 500);
     }
-    if (o.enabled && o.days.indexOf(isoDay(now)) >= 0 && canNotify()) {
+    if (o.enabled && canNotify() && (o.days.indexOf(isoDay(now)) >= 0 ||
+        o.days.indexOf(isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))) >= 0)) {
       var cur = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
       var sorted = o.times.slice().sort(function (a, b) { return a - b; });
       for (var i = 0; i < sorted.length; i++) {
@@ -324,20 +372,41 @@
     if (reminderTimer) { clearTimeout(reminderTimer); reminderTimer = null; }
     var o = loadNotif();
     if (!o.enabled) return;
-    reminderTimer = setTimeout(function () { reminderTimer = null; checkDue(); schedulePoll(); }, nextDelayMs());
+    // try/finally: výnimka v checkDue nesmiie zabiť plánovač — ticka ďalej.
+    reminderTimer = setTimeout(function () {
+      reminderTimer = null;
+      try { checkDue(); } catch (e) {}
+      schedulePoll();
+    }, nextDelayMs());
   }
   // Verejné API — mená zostávajú (app.js aj SW ich volajú).
-  function ensurePoll() { checkDue(); schedulePoll(); }
+  function ensurePoll() { try { checkDue(); } catch (e) {} schedulePoll(); }
   window.pdScheduleReminders = ensurePoll;
   window.pdCheckReminders = ensurePoll;
+  function keyOf(endMs) { return String(Math.round(Number(endMs))); }
   window.pdScheduleShiftEnd = function (endMs) {
     var o = loadNotif();
     if (!o.enabled || !o.endEnabled) return;
     endMs = Number(endMs);
     if (!isFinite(endMs) || endMs <= Date.now()) return;
     var e = loadEnds();
-    e[String(Math.round(endMs))] = endMs;
+    e[keyOf(endMs)] = endMs;
     saveEnds(e);
+    ensurePoll();
+  };
+  // Rezolvovanie celého zoznamu koncov (app.js ho volá po každej úprave zmien):
+  // zabraňuje duchom — starý koniec upravenej/zmazanej zmeny by inak zostal
+  // a vypálil „Zmena sa skončila“ pre zmenu, ktorá už neexistuje.
+  window.pdSyncShiftEnds = function (list) {
+    var o = loadNotif();
+    var map = {};
+    if (o.enabled && o.endEnabled) {
+      (list || []).forEach(function (ms) {
+        ms = Number(ms);
+        if (isFinite(ms) && ms > Date.now()) map[keyOf(ms)] = ms;
+      });
+    }
+    saveEnds(map);
     ensurePoll();
   };
   window.pdShowOngoing = function (info) {
@@ -349,9 +418,11 @@
     });
   };
   window.pdClearOngoing = function () {
-    if (navigator.serviceWorker && navigator.serviceWorker.ready) {
-      navigator.serviceWorker.ready.then(function (reg) {
-        if (reg.getNotifications) reg.getNotifications({ tag: "pd-ongoing" }).then(function (ns) { ns.forEach(function (n) { n.close(); }); });
+    // getRegistration(), nie ready — ready by nikdy nevyriešil bez SW a
+    // notifikácia by ostala visieť (rovnaký dôvod ako v showNotification).
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+      navigator.serviceWorker.getRegistration().then(function (reg) {
+        if (reg && reg.getNotifications) reg.getNotifications({ tag: "pd-ongoing" }).then(function (ns) { ns.forEach(function (n) { n.close(); }); });
       }).catch(function () {});
     }
     if (window.pdClearBadge) window.pdClearBadge();

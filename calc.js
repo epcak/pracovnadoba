@@ -15,17 +15,22 @@ var PDCalc = (function () {
 
   function wallDurationMinutes(start, end) {
     if (end <= start) return 0;
-    // Rozdiel hodinových časov v lokálnej zóne (bez DST posunu), ako Android wallTime.
+    // Rozdiel hodinových časov ako čisté kalendárne polia (Duration.between v
+    // Kotline) — NIE rozdiel epoch: epochový rozdiel by na deň zmeny času
+    // posunul výsledok o hodinu (jarné posunie pod, jesenné nad).
     var s = new Date(start), e = new Date(end);
-    var sMin = s.getFullYear() * 525600 + (s.getMonth() * 44640) + (s.getDate() * 1440) + (s.getHours() * 60) + s.getMinutes();
-    // Presnejšie: rozdiel kalendárnych polí cez Date konštrukciu.
-    var tmp = new Date(s.getFullYear(), s.getMonth(), s.getDate(), s.getHours(), s.getMinutes(), 0, 0);
-    var tmpE = new Date(e.getFullYear(), e.getMonth(), e.getDate(), e.getHours(), e.getMinutes(), 0, 0);
-    return Math.max(0, Math.round((tmpE - tmp) / 60000));
+    var a = Date.UTC(s.getFullYear(), s.getMonth(), s.getDate(), s.getHours(), s.getMinutes());
+    var b = Date.UTC(e.getFullYear(), e.getMonth(), e.getDate(), e.getHours(), e.getMinutes());
+    return Math.max(0, Math.floor((b - a) / 60000));
   }
   function dur(start, end, wall) { return wall ? wallDurationMinutes(start, end) : durationMinutes(start, end); }
 
-  function lunchThreshold(lunchAfterHours) { return Math.round((lunchAfterHours || 6) * 60); }
+  function lunchThreshold(lunchAfterHours) {
+    // Kotlin: (lunchAfterHours * 60f).toLong() — oreže, 0 ostáva 0.
+    var h = Number(lunchAfterHours);
+    if (!isFinite(h)) h = 6;
+    return Math.max(0, Math.trunc(h * 60));
+  }
 
   function workDuration(shift, segments, wall) {
     if (!segments || !segments.length) return dur(shift.startMs, shift.endMs, wall);
@@ -61,6 +66,9 @@ var PDCalc = (function () {
     if (total <= 0 || sum <= 0) return out;
     var base = weights.map(function (w) { return Math.floor(total * w / sum); });
     var rest = total - base.reduce(function (a, b) { return a + b; }, 0);
+    // Zostupne podľa zvyšku (sortedByDescending v Kotline): najväčší zlomok
+    // dostane zostatkovú minútu prvý. Komparátor je r[b] - r[a] — vzostupné
+    // triedenie podľa (r[a] - r[b]) by zostatok dalo najmenšiemu zlomku.
     var order = weights.map(function (w, i) { return i; }).sort(function (a, b) {
       return ((total * weights[b]) % sum) - ((total * weights[a]) % sum);
     });
@@ -199,7 +207,13 @@ var PDCalc = (function () {
         shiftCount: a.count, grossMinutes: a.gross, lunchDeductedMinutes: a.lunchDed,
         lunchBreakCount: a.lunchN, breakMinutes: a.brk, netMinutes: Math.max(0, a.gross - a.lunchDed - a.brk) };
     }).sort(function (x, y) {
-      return String(x.employerName).localeCompare(String(y.employerName), undefined, { sensitivity: "base" }) || String(x.employerId).localeCompare(String(y.employerId));
+      return String(x.employerName).localeCompare(String(y.employerName), undefined, { sensitivity: "base" }) ||
+        // remíza podľa číselného id (thenBy { employerId } v Kotline), ak sú ids číselné
+        (function () {
+          var nx = parseFloat(x.employerId), ny = parseFloat(y.employerId);
+          if (isFinite(nx) && isFinite(ny)) return nx - ny;
+          return String(x.employerId).localeCompare(String(y.employerId));
+        })();
     });
   }
 
@@ -246,7 +260,7 @@ var PDCalc = (function () {
   }
   function decimalHours(totalMin, suffix, sep) {
     sep = (sep === undefined) ? "," : sep;
-    var hundredths = Math.round(totalMin * 100 / 60);
+    var hundredths = Math.round(Math.max(0, totalMin) * 100 / 60); // záporný vstup (kruhové zaokrúhlenie hore) nikdy
     var h = Math.floor(hundredths / 100), c = hundredths % 100;
     return h + sep + String(c).padStart(2, "0") + (suffix || "");
   }
@@ -255,7 +269,7 @@ var PDCalc = (function () {
     return decimalHours(totalMin, " h");
   }
   function durationCsv(totalMin, format) {
-    if (format === "hours_minutes") return Math.floor(totalMin / 60) + ":" + pad2(Math.round(totalMin % 60));
+    if (format === "hours_minutes") return Math.floor(Math.max(0, totalMin) / 60) + ":" + pad2(Math.floor(Math.max(0, totalMin) % 60));
     return decimalHours(totalMin, "", ".");
   }
   function money(amount) {
@@ -285,8 +299,17 @@ var PDCalc = (function () {
     var r = roundMinutes(h * 60 + m, step, mode);
     return { h: Math.floor(r / 60), m: r % 60 };
   }
+  // Kotlin RoundSettings.fromMinutes: neznámy krok = vypnuté; neznámy režim = nearest.
+  var ROUNDING_STEPS = { 0: 1, 5: 1, 10: 1, 15: 1, 20: 1, 30: 1 };
+  var ROUNDING_MODES = { nearest: 1, up: 1, down: 1 };
   function employerRounding(employer, fallback) {
-    if (employer && employer.customRounding) return { step: employer.roundingMinutes || 0, mode: employer.roundingMode || "nearest" };
+    if (employer && employer.customRounding) {
+      var step = Number(employer.roundingMinutes) || 0;
+      if (!ROUNDING_STEPS[step]) step = 0;
+      var mode = employer.roundingMode;
+      if (!ROUNDING_MODES[mode]) mode = "nearest";
+      return { step: step, mode: mode };
+    }
     return fallback;
   }
 
@@ -348,16 +371,19 @@ var PDCalc = (function () {
       minute += 60000;
     }
     var base = (inputs.surchargeBase > 0) ? inputs.surchargeBase : rate;
-    return (sat / 60) * base * (inputs.saturdayPct || 0) / 100 +
-      (sun / 60) * base * (inputs.sundayPct || 0) / 100 +
-      (night / 60) * base * (inputs.nightPct || 0) / 100;
+    // pct sa koercuje ≥ 0 ako v Kotline (coerceAtLeast(0.0))
+    function pct(v) { return Math.max(0, Number(v) || 0); }
+    return (sat / 60) * base * pct(inputs.saturdayPct) / 100 +
+      (sun / 60) * base * pct(inputs.sundayPct) / 100 +
+      (night / 60) * base * pct(inputs.nightPct) / 100;
   }
-  function earningsOfShift(shift, rules, window, employers, opts) {
+  function earningsOfShift(shift, rules, window, employers, opts, wallOf) {
     // opts: {globalRate, tagRates, shiftRates, surcharges:{saturdayPct,...}, wall}
+    // wallOf: mapa employerId -> wall (má prednosť pred opts.wall, ako Kotlin wallTimes)
     var tagR = tagRatesEffective(shift.employerId || 0, employers, opts.tagRates);
     var shiftR = shiftRatesEffective(shift.employerId || 0, employers, opts.shiftRates);
     var rule = rules.get(shift.employerId || 0);
-    var wall = !!opts.wall;
+    var wall = wallOf ? !!wallOf[shift.employerId || 0] : !!opts.wall;
     if (!shift.segments || !shift.segments.length) {
       var net = netDuration(shift.startMs, shift.endMs, rule, shift.breakMinutes, [], wall);
       var rate = rateOfShift(shift, employers, opts.globalRate, tagR, shiftR);
@@ -384,10 +410,10 @@ var PDCalc = (function () {
     });
     return { base: b, surcharges: s, gross: b + s };
   }
-  function earningsTotals(shifts, rules, window, employers, opts) {
+  function earningsTotals(shifts, rules, window, employers, opts, wallOf) {
     var b = 0, s = 0;
     shifts.forEach(function (sh) {
-      var e = earningsOfShift(sh, rules, window, employers, opts);
+      var e = earningsOfShift(sh, rules, window, employers, opts, wallOf);
       b += e.base; s += e.surcharges;
     });
     return { base: b, surcharges: s, gross: b + s };
@@ -399,8 +425,44 @@ var PDCalc = (function () {
       return { tag: sm.tag, rate: rate, base: (sm.netMinutes / 60) * rate };
     });
   }
-  function payrollFromGross(gross, surcharges, p) {
-    // p: {allowance, taxMode, flatRate, brackets:[{limit,rate}], health, social, fixed, fixedMode}
+  // True, keď aspoň jedna zmena dosiahne kladnú sadzbu (EarningsEngine.hasAnyRate).
+  function hasAnyRate(shifts, employers, globalRate, globalTagRates, globalShiftRates) {
+    return shifts.some(function (shift) {
+      var tagR = tagRatesEffective(shift.employerId || 0, employers, globalTagRates);
+      var shiftR = shiftRatesEffective(shift.employerId || 0, employers, globalShiftRates);
+      if (!shift.segments || !shift.segments.length) {
+        return rateOfShift(shift, employers, globalRate, tagR, shiftR) > 0;
+      }
+      return shift.segments.some(function (_, i) {
+        return rateOfSegment(shift, i, employers, globalRate, tagR, shiftR) > 0;
+      });
+    });
+  }
+  // Prísny port EarningsCalc.parseBrackets: `limit:rate` páry oddelené `;`,
+  // limity striktne rastúce; nevalidný vstup → null (progresívne daňové pásmo
+  // sa potom úplne vypne, ako na Androide — nie čiastočný zoznam).
+  function parseBrackets(text) {
+    var trimmed = String(text || "").trim().replace(/,/g, ".");
+    if (!trimmed) return [];
+    var brackets = [];
+    var parts = trimmed.split(";");
+    for (var i = 0; i < parts.length; i++) {
+      var fields = parts[i].trim().split(":");
+      if (fields.length !== 2) return null;
+      var limit = parseFloat(fields[0].trim());
+      var rateRaw = fields[1].trim().replace(/%\s*$/, "").trim();
+      var rate = parseFloat(rateRaw);
+      if (!isFinite(limit) || !isFinite(rate) || limit <= 0 || rate < 0 || rate > 100) return null;
+      brackets.push({ limit: limit, rate: rate });
+    }
+    var sorted = brackets.slice().sort(function (a, b) { return a.limit - b.limit; });
+    for (var j = 1; j < sorted.length; j++) {
+      if (sorted[j].limit <= sorted[j - 1].limit) return null;
+    }
+    return sorted;
+  }
+
+  function payrollFromGross(gross, surcharges, p) {    // p: {allowance, taxMode, flatRate, brackets:[{limit,rate}], health, social, fixed, fixedMode}
     var fixed = Math.max(0, Number(p.fixed) || 0);
     var withFixed = (p.fixedMode === "add") ? gross + fixed : gross;
     var taxable = Math.max(0, withFixed - Math.max(0, Number(p.allowance) || 0));
@@ -426,21 +488,33 @@ var PDCalc = (function () {
 
   // ---- OldShifts (hranica = začiatok dňa v lokálnej zóne, porovnáva sa start) ----
   function cutoffMillis(dateIso) {
-    var d = new Date(dateIso + "T00:00:00");
-    return d.getTime();
+    // Bez offsetu sa "YYYY-MM-DDT00:00:00" berie ako lokálna polnoc; číslovaný
+    // konštruktor je odolnejší — parsuj polia ručne.
+    var p = String(dateIso || "").split("-");
+    var y = parseInt(p[0], 10), m = parseInt(p[1], 10), d = parseInt(p[2], 10);
+    if (isFinite(y) && isFinite(m) && isFinite(d)) return new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+    return new Date(dateIso + "T00:00:00").getTime();
   }
   function oldShiftsPreview(shifts, cutoff) {
     var old = shifts.filter(function (s) { return s.startMs < cutoff; });
-    var minutes = old.reduce(function (a, s) { return a + Math.max(0, Math.round((s.endMs - s.startMs) / 60000)); }, 0);
+    // Kotlin OldShifts: surové (end - start) / 60000 orezané — floor, nie round.
+    var minutes = old.reduce(function (a, s) { return a + Math.max(0, Math.floor((s.endMs - s.startMs) / 60000)); }, 0);
     return { count: old.length, minutes: minutes };
   }
 
   var PRESETS = ["#1565C0", "#2E7D32", "#C62828", "#EF6C00", "#6A1B9A", "#00838F",
     "#AD1457", "#F9A825", "#4527A0", "#558B2F", "#4E342E", "#616161"];
   function parseHex(text) {
+    // Kotlin TagColorValues: 6-ciferné = opačné (#RRGGBB), 8-ciferné #AARRGGBB
+    // sa kanonizuje — neúplne nepriehľadné (alpha != FF) odmietnuť, inak by CSS
+    // čítalo RRGGBBAA a bodka bola neviditeľná.
     var c = String(text || "").trim().replace(/^#/, "");
     if (c.length !== 6 && c.length !== 8) return null;
     if (!/^[0-9a-fA-F]+$/.test(c)) return null;
+    if (c.length === 8) {
+      if (c.slice(0, 2).toUpperCase() !== "FF") return null;
+      c = c.slice(2);
+    }
     return "#" + c.toUpperCase();
   }
 
@@ -457,6 +531,7 @@ var PDCalc = (function () {
     fmtDuration: fmtDuration, durationCsv: durationCsv, money: money, moneyCsv: moneyCsv, coordinates: coordinates,
     roundMinutes: roundMinutes, roundTime: roundTime, employerRounding: employerRounding,
     earningsOfShift: earningsOfShift, earningsTotals: earningsTotals, earningsByTag: earningsByTag, payrollFromGross: payrollFromGross,
+    hasAnyRate: hasAnyRate, parseBrackets: parseBrackets,
     cutoffMillis: cutoffMillis, oldShiftsPreview: oldShiftsPreview,
     PRESETS: PRESETS, parseHex: parseHex
   };

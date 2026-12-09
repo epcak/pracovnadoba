@@ -23,9 +23,10 @@ a{color:var(--primary)}
 .pd-head img{width:34px;height:34px;border-radius:8px}
 .pd-head .bt{font-weight:700}
 .pd-head .bs{color:var(--muted);font-size:.82rem}
-.tabs{display:flex;gap:6px;flex-wrap:wrap;padding:8px 0;position:sticky;top:0;background:var(--bg);z-index:5}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;padding:8px 0;position:sticky;top:env(safe-area-inset-top);background:var(--bg);z-index:5}
 .tabs a{padding:8px 12px;border-radius:999px;border:1px solid var(--line);text-decoration:none;color:var(--fg);font-size:.88rem;background:var(--card);transition:border-color .15s,background .15s}
 .tabs a.active{border-color:var(--primary);background:var(--primary-soft);color:var(--primary);font-weight:600}
+.tabs a:focus-visible,.bottomnav a:focus-visible,.chip:focus-within,.chip:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px;margin:10px 0;
   box-shadow:var(--shadow);animation:pd-in .22s ease}
 .card.subtle{border-style:dashed;box-shadow:none}
@@ -36,12 +37,10 @@ a{color:var(--primary)}
 .row.end{justify-content:flex-end}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media(max-width:560px){.grid2{grid-template-columns:1fr}}
-.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
-@media(max-width:560px){.grid3{grid-template-columns:1fr}}
 .field{display:flex;flex-direction:column;gap:4px;margin-top:8px}
 .field>span{font-size:.82rem;color:var(--muted)}
 input,select,textarea{font:inherit;padding:9px 10px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--fg);width:100%;
-  transition:border-color .15s,box-shadow .15s}
+  accent-color:var(--primary);transition:border-color .15s,box-shadow .15s}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
 textarea{resize:vertical}
 .hint{color:var(--muted);font-size:.85rem;line-height:1.45}
@@ -62,16 +61,10 @@ textarea{resize:vertical}
 .chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:5px 10px;font-size:.85rem;cursor:pointer;background:var(--card);color:var(--fg);text-decoration:none;transition:border-color .15s,background .15s}
 .chip input{width:auto}
 .chip.on{border-color:var(--primary);background:var(--primary-soft);color:var(--primary);font-weight:500}
-.dot{width:10px;height:10px;border-radius:50%;display:inline-block;border:1px solid rgba(0,0,0,.2);flex-shrink:0}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block;border:1px solid rgba(127,140,155,.45);flex-shrink:0}
 fieldset.loc{border:1px solid var(--line);border-radius:10px;margin-top:10px;padding:10px}
 fieldset.loc legend{padding:0 6px;font-weight:600;font-size:.88rem}
 .loc-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-.stats .stat{text-align:center}
-.stats .stat b{display:block;font-size:1.15rem}
-.stats .stat span{font-size:.72rem;color:var(--muted)}
-.stats .period{grid-column:1/-1}
-@media(max-width:520px){.stats{grid-template-columns:repeat(2,1fr)}}
 .shift{display:flex;justify-content:space-between;gap:10px;border-top:1px solid var(--line);padding:10px 0}
 .shift:first-of-type{border-top:none}
 .shift-date{font-weight:600}
@@ -99,16 +92,25 @@ table.rep th{color:var(--muted);font-weight:600;font-size:.78rem}
   background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:10px;opacity:0;transition:.25s;z-index:9999;max-width:90vw;pointer-events:none}
 .pd-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .pd-toast.undo{display:flex;gap:14px;align-items:center;pointer-events:auto}
-.pd-toast.undo button{background:none;border:none;color:var(--primary);font:inherit;font-weight:600;cursor:pointer;padding:0}
+/* Toast je invertovaný (fg na bg) — primárna farba by v svetlom motíve
+   dávala ~3:1, takže tlačidlo necháme v farbe textu toastu. */
+.pd-toast.undo button{background:none;border:none;color:inherit;font:inherit;font-weight:600;cursor:pointer;padding:0;text-decoration:underline}
 .pd-update-banner{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));background:var(--card);color:var(--fg);
   border:1px solid var(--primary);border-radius:12px;padding:10px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;z-index:10000;box-shadow:0 6px 24px rgba(0,0,0,.2)}
-html.pd-offline::before{content:"Offline";position:fixed;top:0;left:0;right:0;background:#b26a00;color:#fff;text-align:center;font-size:.75rem;padding:2px;z-index:10001}
+/* Na mobilnom displeji banner nad spodnou navigáciou (inak ju prekrie). */
+@media (max-width:720px){
+  .pd-update-banner{bottom:calc(86px + env(safe-area-inset-bottom))}
+}
+html.pd-offline::before{content:"Offline";position:fixed;top:env(safe-area-inset-top);left:0;right:0;background:#b26a00;color:#fff;text-align:center;font-size:.75rem;padding:2px;z-index:10001}
 .monthnav{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap}
 .monthnav b{font-size:1.05rem}
-dialog{border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--fg);max-width:520px;width:calc(100vw - 40px)}
-dialog::backdrop{background:rgba(0,0,0,.4)}
-.preset{display:inline-block;width:26px;height:26px;border-radius:50%;border:2px solid transparent;cursor:pointer;margin:2px}
+.preset{display:inline-block;width:26px;height:26px;border-radius:50%;border:2px solid transparent;cursor:pointer;margin:2px;padding:0}
+.preset:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 .preset.sel{border-color:var(--fg)}
+/* Odstraňovacie × v chipoch (kruhové tlačidlá by inak niesli UA štýl). */
+.pd-rem-del{background:none;border:none;color:inherit;font:inherit;font-weight:700;cursor:pointer;padding:0 0 0 2px;line-height:1}
+/* Tabuľka súhrnu na úzkom displeji: roluje v rámci karty, neroztiahne stránku. */
+.tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
 footer.appfoot{color:var(--muted);font-size:.8rem;text-align:center;margin:26px 0 10px;line-height:1.5}
 
 /* Grafy (SVG, bez knižníc). */
@@ -146,6 +148,7 @@ footer.appfoot{color:var(--muted);font-size:.8rem;text-align:center;margin:26px 
 }
 @media print{
   #pd-app,.pd-toast,.pd-update-banner{display:none !important}
+  html.pd-offline::before{display:none !important}
   #pd-print-root{display:block !important}
   body{background:#fff;color:#000}
   .pd-print{font-size:11pt;line-height:1.4;color:#000}
@@ -156,6 +159,7 @@ footer.appfoot{color:var(--muted);font-size:.8rem;text-align:center;margin:26px 
   .pd-print .pd-tot{margin:8px 0}
   .pd-print .pd-foot{margin-top:10px;color:#333;font-size:10pt}
   .pd-print table.rep{width:100%;border-collapse:collapse;font-size:9pt}
+  .pd-print table.rep thead{display:table-header-group}
   .pd-print table.rep th,.pd-print table.rep td{border:1px solid #666;padding:3px 5px;text-align:left;vertical-align:top}
-  .pd-print table.rep th{background:#eee}
+  .pd-print table.rep th{background:#eee;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 }

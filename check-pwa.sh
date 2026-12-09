@@ -32,12 +32,65 @@ for icon in logo-32.png logo-180.png logo-192.png logo-512.png logo-maskable-192
 done
 check "offline" "offline.html" 'Offline'
 check "health liveness" "health" '"status":"ok"'
-if [ -f pwa/.nojekyll ]; then echo "PASS nojekyll"; else echo "FAIL nojekyll"; fail=1; fi
-for f in index.html styles.css calc.js store.js i18n.js pwa.js app.js sw.js; do
-  if [ "$f" = "*.js" ] || [ "${f##*.}" = "js" ]; then node --check "pwa/$f" && echo "PASS node $f" || { echo "FAIL node $f"; fail=1; }; fi
+# Notifikácie/pripomienky: SW hooky + page cesta + i18n kľúče.
+check "sw push hook" "sw.js" 'addEventListener("push"'
+check "sw notificationclick" "sw.js" 'addEventListener("notificationclick"'
+check "sw periodicsync" "sw.js" 'addEventListener("periodicsync"'
+check "sw sync" "sw.js" 'addEventListener("sync"'
+check "pwa pdNotify" "pwa.js" 'window.pdNotify'
+check "pwa sw showNotification" "pwa.js" 'reg.showNotification'
+check "pwa page fallback" "pwa.js" 'basicNotification'
+check "pwa slot fired store" "pwa.js" 'pd_reminder_fired'
+check "pwa shift end store" "pwa.js" 'pd_shift_ends'
+# Opravy z auditu: SW jasne ohraničené, plánovač sync-uje konce, mute nespotrebuje slot.
+check "sw activate prefix" "sw.js" 'pd-pwa-pages-'
+check "sw cachePut waitUntil" "sw.js" 'cachePut'
+check "pwa pdSyncShiftEnds" "pwa.js" 'pdSyncShiftEnds'
+check "pwa mute keeps slot" "pwa.js" 'if (muted) continue'
+check "pwa silent option" "pwa.js" 'opts.silent'
+check "pwa version msg" "sw.js" 'GET_VERSION'
+# Android APK: detekcia + odkaz na GitHub Releases (repo odvodené z URL).
+check "pwa apk detect" "pwa.js" 'pdApkUrl'
+check "pwa apk releases link" "pwa.js" 'releases/latest'
+check "app apk card" "app.js" 'pd-apk-hide'
+check "i18n apk sk" "i18n/sk.json" '"web_apk_hint"'
+check "i18n apk en" "i18n/en.json" '"web_apk_hint"'
+check "i18n apk de" "i18n/de.json" '"web_apk_hint"'
+# Editor/údaje: rovnaký čas zamietnutý, úsek sa pridáva s miestom do polnoci.
+check "app equal-times guard" "app.js" 'web_editor_equal_times'
+check "app addSegment room" "app.js" 'web_editor_no_room'
+check "app ongoing stop rounds" "app.js" 'Math.max(rounded.getTime(), state.ongoing.startMs + 60000)'
+check "app tags employer filter" "app.js" 'cls === "pd-tag" && ui.editor'
+check "app tablewrap" "app.js" 'class="tablewrap"'
+check "styles tablewrap" "styles.css" '.tablewrap'
+if grep -q 'grantPermissions' scripts/pwa-notification-test.mjs 2>/dev/null; then echo "PASS notif test driver"; else echo "FAIL notif test driver"; fail=1; fi
+check "i18n reminder sk" "i18n/sk.json" '"reminder_notification_title"'
+check "i18n reminder en" "i18n/en.json" '"reminder_notification_title"'
+for lang in cs de es fr hr hu it nl pl pt ro sl uk; do
+  check "i18n reminder $lang" "i18n/$lang.json" '"reminder_notification_title"'
 done
+if [ -f pwa/.nojekyll ]; then echo "PASS nojekyll"; else echo "FAIL nojekyll"; fail=1; fi
+for f in calc.js store.js i18n.js pwa.js app.js sw.js; do
+  if node --check "pwa/$f"; then echo "PASS node $f"; else echo "FAIL node $f"; fail=1; fi
+done
+# Každý súbor z PRECACHE musí existovať, inak offline režim tíško chýba.
+precache=$(python3 - <<'EOF'
+import re
+src = open("pwa/sw.js", encoding="utf-8").read()
+block = re.search(r"var PRECACHE = \[(.*?)\];", src, re.S).group(1)
+for item in re.findall(r'"([^"]+)"', block):
+    print(item)
+EOF
+)
+missing=0
+while IFS= read -r item; do
+  [ -z "$item" ] && continue
+  if [ "$item" = "./" ]; then continue; fi
+  if [ ! -f "pwa/$item" ]; then echo "FAIL precache chýba: $item"; missing=1; fail=1; fi
+done <<< "$precache"
+[ $missing -eq 0 ] && echo "PASS precache súbory existujú"
+if python3 -c 'import json,sys; json.load(open("pwa/manifest.webmanifest", encoding="utf-8"))'; then echo "PASS manifest JSON"; else echo "FAIL manifest JSON"; fail=1; fi
 # Relatívne cesty: žiadny absolútny /logo, /sw.js, /manifest ani /lokalne v PWA shelli.
-if grep -RIn 'src="/\|href="/\|"\/sw.js"\|"\/manifest' pwa/*.html pwa/*.js | grep -v 'http' | grep -qv 'icons/'; then :; fi
-if grep -Rn '"/logo-\|"/sw.js\|"/manifest\|"/lokalne\|"/prehlad' pwa/index.html pwa/app.js pwa/sw.js pwa/pwa.js | grep -v '^\s*\*' | grep -v '://'; then echo "FAIL absolutne cesty"; grep -Rn '"/logo-\|"/sw.js\|"/manifest\|"/lokalne\|"/prehlad' pwa/index.html pwa/app.js pwa/sw.js pwa/pwa.js; fail=1; else echo "PASS relativne cesty"; fi
+if grep -Rn '"/logo-\|"/sw.js\|"/manifest\|"/lokalne\|"/prehlad' pwa/index.html pwa/app.js pwa/sw.js pwa/pwa.js | grep -v '^\s*\*' | grep -v '://'; then echo "FAIL absolutne cesty"; fail=1; else echo "PASS relativne cesty"; fi
 echo "pwa check exit: $fail"
 exit $fail

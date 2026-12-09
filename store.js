@@ -25,10 +25,15 @@ var PDStore = (function () {
     return idb().then(function (db) {
       return new Promise(function (res, rej) {
         var tx = db.transaction(STORE, "readonly");
+        var done = false;
+        function finish(fn, arg) {
+          if (done) return;
+          done = true; db.close(); fn(arg);
+        }
         var r = tx.objectStore(STORE).get(key);
-        r.onsuccess = function () { res(r.result); };
-        r.onerror = function () { rej(r.error); };
-        tx.oncomplete = function () { db.close(); };
+        r.onsuccess = function () { finish(res, r.result); };
+        r.onerror = function () { finish(rej, r.error); };
+        tx.onabort = tx.onerror = function () { finish(rej, tx.error || new Error("tx abort")); };
       });
     });
   }
@@ -57,6 +62,8 @@ var PDStore = (function () {
     setState: function (s) { return set(KEY, s); },
     getBackup: function () { return get(BKEY); },
     setBackup: function (s) { return set(BKEY, s); },
-    clear: function () { return del(KEY); }
+    // Zmazanie aj backup/v1: inak by po „vymazať všetko“ starý stav ožil
+    // z bezpečnej zálohy pri ďalšom zlyhaní hlavného zápisu.
+    clear: function () { return del(KEY).then(function () { return del(BKEY); }); }
   };
 })();
