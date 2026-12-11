@@ -580,7 +580,7 @@
     if (route.name === "nastavenia") bindNastavenia();
     if (route.name === "o-aplikacii") {
       var ab2 = $("pd-about-export"); if (ab2) ab2.addEventListener("click", exportJson);
-      var nb2 = $("pd-about-news"); if (nb2) nb2.addEventListener("click", function () { showWhatsNew(null, false, true); });
+      var nb2 = $("pd-about-news"); if (nb2) nb2.addEventListener("click", function () { showWhatsNew(null, true); });
     }
     bindOngoingActions();
     renderedKey = route.name + "/" + (route.param || "");
@@ -665,7 +665,14 @@
     var input = $("pd-lock-input");
     function go() {
       sha256(input.value || "").then(function (h) {
-        if (h === state.lock.hash) { locked = false; input.value = ""; render(); }
+        if (h === state.lock.hash) {
+          locked = false;
+          input.value = "";
+          render();
+          // Odomknutá appka dobehnú startupové dialógy (novinky sa zamknutému
+          // užívateľovi inak nikdy neukážu).
+          startupDialogs();
+        }
         else $("pd-lock-msg").textContent = S("lock_wrong_secret", "");
       });
     }
@@ -3041,7 +3048,13 @@
     state.wizardDone = true;
     wizard.open = false;
     if (wizard.wrap) { wizard.wrap.remove(); wizard.wrap = null; }
-    saveState().then(function () { render(); if (!locked) showWhatsNew(function () { showBackupOverlay(); }); });
+    saveState().then(function () {
+      render();
+      // Po sprievodcovi sa novinky potichu potvrdia (prvé spustenie nie je
+      // aktualizácia), potom príde na rad pripomienka zálohy.
+      whatsNewConfirmSilent();
+      showBackupOverlay();
+    });
   }
   function wizardNext() {
     wizardCollectStep();
@@ -3316,21 +3329,24 @@
     wrap.querySelector("#pd-bk-cancel").addEventListener("click", function () { backupOverlayDismissed = true; close(); });
   }
   // ---- Novinky po aktualizácii ----
-  // Raz po prechode na novú verziu sa ukáže dialóg „Novinky“ a **vydrží**:
+  // Po prechode na novú verziu sa ukáže dialóg „Novinky“ a **vydrží**:
   // zobrazuje sa pri každom štarte, kým ich užívateľ nepotvrdí tlačidlom
-  // (OK), najviak 3-krát — auto-aktualizácia ani zatvorenie krížikom ich
-  // teda nestratia (započítavanie zobrazení je v localStorage, prežije reload).
-  // Úplne prvé spustenie nič nezobrazuje (sprievodca rieši onboarding);
-  // staršia inštalácia bez značiek sa pri štarte správa ako aktualizácia.
-  // Zo záložky O aplikácii sa dajú otvoriť manuálne (vždy všetky verzie).
+  // (OK), najviac 3-krát — auto-aktualizácia ani zatvorenie klikom mimo
+  // karty ich nestratia (počítadlo je v localStorage, prežije reload).
+  // Úplne prvé spustenie nič nezobrazuje — rieši ho sprievodca (po jeho
+  // dokončení sa verzia potvrdí potichu). Zo záložky O aplikácii sa dajú
+  // otvoriť manuálne (vždy všetky verzie).
   function whatsNewEntries() {
     var raw = null;
     try { raw = localStorage.getItem("pd_whatsnew_seen"); } catch (e) {}
     var o = {};
     try { o = JSON.parse(raw || "{}") || {}; } catch (e) { o = {}; }
     if (!o || typeof o !== "object" || Array.isArray(o)) o = {};
-    for (var k in o) if (typeof o[k] !== "object" || o[k] === null) o[k] = { n: 1, ok: true };
-    return { firstRun: raw == null, entries: o };
+    // Starší formát (číslo) = zobrazené, ale NIE potvrdené tlačidlom —
+    // ukážu sa znova (najviac do 3 zobrazení), inak by sa užívateľom
+    // medzibuildy stratili.
+    for (var k in o) if (typeof o[k] !== "object" || o[k] === null) o[k] = { n: 1, ok: false };
+    return { entries: o };
   }
   function whatsNewSave(o) { try { localStorage.setItem("pd_whatsnew_seen", JSON.stringify(o)); } catch (e) {} }
   // Potvrdenie tlačidlom: všetky známe verzie sa už neopakujú.
@@ -3341,14 +3357,10 @@
     });
     whatsNewSave(o);
   }
-  function showWhatsNew(onDone, fromStartup, manual) {
+  // Prvé spustenie (sprievodca) — novinky sa nezobrazujú, len sa zapíše verzia.
+  function whatsNewConfirmSilent() { whatsNewConfirm(whatsNewEntries().entries); }
+  function showWhatsNew(onDone, manual) {
     var sn = whatsNewEntries();
-    var isUpgrade = sn.firstRun && fromStartup && state.wizardDone; // existujúca inštalácia bez značiek
-    if (sn.firstRun && !isUpgrade && !manual) {
-      whatsNewConfirm(sn.entries);
-      if (onDone) onDone();
-      return;
-    }
     var fresh = manual ? WHATS_NEW.slice() : WHATS_NEW.filter(function (e) {
       var v = sn.entries[e.version] || { n: 0, ok: false };
       return !v.ok && (v.n || 0) < 3;
@@ -3375,6 +3387,17 @@
     function confirmAndClose() { whatsNewConfirm(sn.entries); close(); }
     wrap.addEventListener("click", function (ev) { if (ev.target === wrap) close(); });
     wrap.querySelector("#pd-news-ok").addEventListener("click", confirmAndClose);
+  }
+  // Startupové dialógy (sprievodca / novinky / pripomienka zálohy) — raz za
+  // session. Volá sa pri štarte, ale aj po odomknutí PIN zámku (zamknutý
+  // užívateľ by inak novinky nikdy nevidel).
+  var startupDialogsDone = false;
+  function startupDialogs() {
+    if (locked) return; // odomknutie zavolá startupDialogs znova
+    if (startupDialogsDone) return;
+    startupDialogsDone = true;
+    if (!state.wizardDone) showWizard(); // wizardComplete potvrdí novinky potichu
+    else showWhatsNew(function () { showBackupOverlay(); });
   }
   function start() {
     var lang = PDI18n.detect();
@@ -3424,12 +3447,6 @@
       // nepreberie novú verziu (auto-reload by ich zabil v polovici čítania).
       // Fallback 6 s: keby sa update z nejakého dôvodu neaplikoval, dialógy
       // sa predsa len ukážu.
-      function startupDialogs() {
-        if (!locked) {
-          if (!state.wizardDone) showWizard();
-          else showWhatsNew(function () { showBackupOverlay(); }, true);
-        }
-      }
       if (window.pdUpdatePending && window.pdUpdatePending() === true) {
         setTimeout(startupDialogs, 6000);
       } else startupDialogs();
