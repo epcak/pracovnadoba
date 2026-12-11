@@ -31,10 +31,10 @@
           var nw = reg.installing;
           if (!nw) return;
           nw.addEventListener("statechange", function () {
-            if (nw.state === "installed" && navigator.serviceWorker.controller) showUpdateBanner();
+            if (nw.state === "installed") evaluateUpdate(reg);
           });
         });
-        if (reg.waiting && navigator.serviceWorker.controller) showUpdateBanner();
+        evaluateUpdate(reg);
         if (reg.periodicSync && reg.periodicSync.register) {
           reg.periodicSync.register("pd-reminders", { minInterval: 12 * 60 * 60 * 1000 }).catch(function () {});
         }
@@ -54,14 +54,75 @@
         }
       }
     });
-    // Aktualizácia prebehne až po klepnutí na „Obnoviť" v banneri (nie sama):
-    // automatický reload pri controllerchange by zahodil rozpísaný formulár
-    // a zobral fokus z poľa práve pri písaní.
-    if (navigator.serviceWorker.controller) {
-      navigator.serviceWorker.getRegistration().then(function (reg) {
-        if (reg && reg.waiting) showUpdateBanner();
-      }).catch(function () {});
-    }
+  }
+
+  // ---- Priebeh aktualizácie (automaticky, bez odklikávania) ----
+  // Nová verzia sa preberá sama, keď je stránka v bezpečnom stave:
+  //   * hneď pri načítaní (nič nie je rozpísané) a
+  //   * potom, čo appka hlási pdSafeToReload() == true (najčastejšie po
+  //     opustení editora — pdMaybeApplyUpdate volá app.js po každom rendere).
+  // V editore/zámku sa len ukáže banner — tam by reload zahodil rozpísané.
+  // Skontrolovať novú verziu sa dá aj počas dlhej session: update() pri
+  // návrate na kartu (throttle 30 min), inak by stále otvorená karta držala
+  // starú verziu, kým ju používateľ sám nereštartuje.
+  var lastUpdateCheck = 0;
+  var updatePending = false; // čakajúca verzia (appka tým odkláda novinky/zálohu)
+  window.pdUpdatePending = function () { return updatePending; };
+  function isSafeToReload() {
+    try {
+      if (typeof window.pdSafeToReload === "function") return window.pdSafeToReload() !== false;
+    } catch (e) {}
+    return true;
+  }
+  var applyingUpdate = false;
+  function applyWaiting(reg) {
+    if (applyingUpdate || !reg || !reg.waiting) return;
+    applyingUpdate = true;
+    try { sessionStorage.setItem("pd_updated_reload", "1"); } catch (e) {}
+    // Reload až keď nový worker naozaj prevezme riadenie; inak by stránka
+    // znova načítala starý kód z cache.
+    navigator.serviceWorker.addEventListener("controllerchange", function () {
+      window.location.reload();
+    }, { once: true });
+    try { reg.waiting.postMessage({ type: "SKIP_WAITING" }); }
+    catch (e) { window.location.reload(); }
+  }
+  function evaluateUpdate(reg) {
+    if (!reg) return;
+    var pending = !!(reg.waiting && navigator.serviceWorker.controller);
+    updatePending = pending;
+    if (pending && isSafeToReload()) { hideUpdateBanner(); applyWaiting(reg); }
+    else if (pending) showUpdateBanner();
+    else hideUpdateBanner();
+  }
+  window.pdMaybeApplyUpdate = function () {
+    if (!("serviceWorker" in navigator)) return;
+    navigator.serviceWorker.getRegistration().then(evaluateUpdate).catch(function () {});
+  };
+  function requestUpdateCheck() {
+    if (!("serviceWorker" in navigator)) return;
+    navigator.serviceWorker.getRegistration().then(function (reg) {
+      var now = Date.now();
+      if (!reg) return null; // SW ešte nie je registrovaný — throttle nech nenaskočí skoro
+      if (now - lastUpdateCheck < 30 * 60000) return null;
+      lastUpdateCheck = now;
+      return reg.update().then(function () {
+        return navigator.serviceWorker.getRegistration();
+      });
+    }).then(function (reg) { if (reg) evaluateUpdate(reg); }).catch(function () {});
+  }
+  window.addEventListener("focus", requestUpdateCheck);
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") requestUpdateCheck();
+  });
+  requestUpdateCheck();
+  // Skorý prieskum (pred window load): či už teraz čaká nová verzia — appka
+  // podľa toho odkladá startupové dialógy (novinky/záloha), aby ich
+  // auto-reload nezabil v polovici čítania.
+  if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+    navigator.serviceWorker.getRegistration().then(function (reg) {
+      if (reg) evaluateUpdate(reg);
+    }).catch(function () {});
   }
 
   function showUpdateBanner() {
@@ -80,9 +141,10 @@
       if (!("serviceWorker" in navigator)) { window.location.reload(); return; }
       navigator.serviceWorker.getRegistration().then(function (reg) {
         if (!reg || !reg.waiting) { window.location.reload(); return; }
+        applyingUpdate = true; // klik je používateľova voľba — reload tu je želaný
+        try { sessionStorage.setItem("pd_updated_reload", "1"); } catch (e) {}
         // Reload až keď nový worker naozaj prevezme riadenie; inak by stránka
-        // znova načítala starý kód z cache. Klik je používateľova voľba, takže
-        // reload pri zmene riadenia nezahodí rozpísaný formulár.
+        // znova načítala starý kód z cache.
         navigator.serviceWorker.addEventListener("controllerchange", function () {
           window.location.reload();
         }, { once: true });
@@ -91,6 +153,10 @@
     });
     b.appendChild(msg); b.appendChild(btn);
     document.body.appendChild(b);
+  }
+  function hideUpdateBanner() {
+    var b = document.getElementById("pd-update-banner");
+    if (b) b.hidden = true;
   }
   window.pdShowUpdateBanner = showUpdateBanner;
 

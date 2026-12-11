@@ -119,10 +119,24 @@
   var state = defaultState();
   var locked = false;
   var route = { name: "prehlad", param: null };
+  // Verzia appky (musí sedieť s APP_VERSION v sw.js). Čo je nového sa ukáže
+  // raz po aktualizácii (porovnáva sa cez localStorage, pozri showWhatsNew).
+  var APP_VERSION = "1.4.0";
+  var WHATS_NEW = [
+    { version: "1.4.0", keys: ["web_whatsnew_140_import", "web_whatsnew_140_update"] }
+  ];
   var ui = { monthKey: null, sumFrom: "", sumTo: "", empFilter: "", tagFilter: "", empFilterSum: "", tagFilterSum: "",
     showArchivedTags: false, editingTag: null, editingEmployer: null, editingPerson: null,
     editor: null, cleanupDate: "", cleanupPreview: null, listLimit: 30, sumLimit: 30,
     shareImport: null, storage: null };
+  // Bezpečnosť auto-reloadu pri aktualizácii: editor a zámok sú jediné miesta,
+  // kde reload zahodí rozpísaný obsah. pwa.js si to vyžiada pred prebratím
+  // novej verzie service workera.
+  window.pdSafeToReload = function () {
+    if (locked) return false;
+    if (route.name === "nova" || route.name === "upravit") return false;
+    return true;
+  };
 
   // Posledný známy dobrý stav (kópia) — pred zápisom novej verzie sa uloží
   // do `backup/v1`, takže rozbitý hlavný zápis sa dá obnoviť bez JSON súboru.
@@ -564,9 +578,17 @@
     if (route.name === "zamestnavatelia") bindEmployers();
     if (route.name === "osoby") bindOsoby();
     if (route.name === "nastavenia") bindNastavenia();
-    if (route.name === "o-aplikacii") { var ab2 = $("pd-about-export"); if (ab2) ab2.addEventListener("click", exportJson); }
+    if (route.name === "o-aplikacii") {
+      var ab2 = $("pd-about-export"); if (ab2) ab2.addEventListener("click", exportJson);
+      var nb2 = $("pd-about-news"); if (nb2) nb2.addEventListener("click", function () { showWhatsNew(null, false, true); });
+    }
     bindOngoingActions();
     renderedKey = route.name + "/" + (route.param || "");
+    // Čakajúca aktualizácia: keď užívateľ opustil editor (alebo bol pri
+    // načítaní hneď v bezpečnom stave), pwa.js môže novú verziu prebrať
+    // bez odklikávania. Reload pri zmene riadenia prichádza asynchrónne,
+    // render má tak čas dobehnúť.
+    if (window.pdMaybeApplyUpdate) window.pdMaybeApplyUpdate();
     try {
       if (focusId) {
         var fel = document.getElementById(focusId);
@@ -1001,12 +1023,16 @@
     var se = $("pd-stor-export");
     if (se) se.addEventListener("click", exportJson);
     // Import zmien z textu (hlavička + Base64, ako Android/desktop).
+    // Pri načítaní sa postaví mapa značiek: každá značka z balíka dostane
+    // voľbu „pridať ako novú“ (keď neexistuje), „spáriť s existujúcou“
+    // (predvolené, keď sa nájde podľa názvu) alebo „vynechať“.
     var sl = $("pd-share-load");
     if (sl) sl.addEventListener("click", function () {
       var text = ($("pd-share-text").value || "");
       var parsed = shareParse(text);
       if (!parsed) { toast(S("import_invalid", "")); return; }
-      ui.shareImport = { shifts: parsed, selected: parsed.map(function () { return true; }) };
+      ui.shareImport = { shifts: parsed, selected: parsed.map(function () { return true; }),
+        tagChoices: importTagChoices(parsed) };
       render();
     });
     document.querySelectorAll(".pd-share-sel").forEach(function (c) {
@@ -1017,13 +1043,29 @@
         render();
       });
     });
+    // Mapovanie značiek: selecty menia len uloženú voľbu — render nie je
+    // potrebný (nic ine na voľbe nezávisí) a re-render by užívateľovi skolísal
+    // fokus aj rozbalený select.
+    document.querySelectorAll(".pd-tagmap").forEach(function (sel) {
+      sel.addEventListener("change", function () {
+        var si = ui.shareImport;
+        if (!si) return;
+        var k = sel.getAttribute("data-name");
+        var c = si.tagChoices[k];
+        if (!c) return;
+        var v = sel.value || "add";
+        if (v === "add") { c.mode = "add"; c.tagId = null; }
+        else if (v === "skip") { c.mode = "skip"; c.tagId = null; }
+        else { c.mode = "map"; c.tagId = v.slice("map:".length); }
+      });
+    });
     var si2 = $("pd-share-import");
     if (si2) si2.addEventListener("click", function () {
       var si = ui.shareImport;
       if (!si) return;
       var chosen = si.shifts.filter(function (s, i) { return si.selected[i]; });
       if (!chosen.length) return;
-      var added = importSharedShifts(chosen);
+      var added = importSharedShifts(chosen, si.tagChoices || {});
       ui.shareImport = null;
       saveState().then(function () { render(); toast(F("import_done", [added], "")); });
     });
@@ -1225,14 +1267,65 @@
     if (!sh) return;
     shareOut(shareEncode([sharedShiftOf(sh)]));
   }
-  // Import zmien z textu (port ShiftImporter): značky sa hľadajú podľa mena,
-  // chýbajúce sa nezakladajú; zmeny idú bez zamestnávateľa (nie je v balíku).
-  function importSharedShifts(shared) {
-    var tagByName = {};
+  // Import zmien z textu (port ShiftImporter): o značkách rozhodne mapa
+  // voľby z náhľadu (pridať ako novú / spáriť s existujúcou / vynechať),
+  // chýbajúca voľba sa rieši starým pravidlom (hľadať podľa názvu, nezakladať);
+  // zmeny idú bez zamestnávateľa (nie je v balíku).
+  function importTagChoices(shifts) {
+    var names = {}; // lower → prvý zobrazený názov
+    shifts.forEach(function (s) {
+      (s.tags || []).concat((s.segments || []).reduce(function (a, sg) { return a.concat(sg.tags || []); }, []))
+        .forEach(function (n) {
+          var k = String(n || "").trim().toLowerCase();
+          if (k && !(k in names)) names[k] = String(n).trim();
+        });
+    });
+    var byName = {};
     state.tags.forEach(function (t) {
       var k = String(t.name || "").trim().toLowerCase();
-      if (!(k in tagByName)) tagByName[k] = t.id;
+      if (!(k in byName)) byName[k] = t;
     });
+    var choices = {};
+    for (var k in names) {
+      var ex = byName[k];
+      choices[k] = { name: names[k],
+        mode: ex ? "map" : "add",
+        tagId: ex ? ex.id : null };
+    }
+    return choices;
+  }
+  function importSharedShifts(shared, choices) {
+    // Nové značky (voľba „pridať ako novú“) sa vytvoria raz pred zápisom zmien,
+    // s prvou voľnou farbou; ak názov medzitým existuje, spári sa namiesto
+    // duplikátu (známé pravidlo z dialógov).
+    var resolver = {}, byName = {};
+    state.tags.forEach(function (t) {
+      var k = String(t.name || "").trim().toLowerCase();
+      if (!(k in byName)) byName[k] = t;
+    });
+    for (var ck in (choices || {})) {
+      var c = choices[ck];
+      if (!c) continue;
+      if (c.mode === "skip") { resolver[ck] = null; continue; }
+      if (c.mode === "map") {
+        var ex = state.tags.find(function (t) { return String(t.id) === String(c.tagId); });
+        resolver[ck] = ex ? ex.id : null;
+        continue;
+      }
+      var same = byName[ck];
+      if (same) { resolver[ck] = same.id; continue; }
+      var nt = { id: uid(), name: c.name, color: nextFreeTagColor(), separateInSummary: false,
+        showInExport: true, archived: false, employerId: 0, rate: 0 };
+      state.tags.push(nt);
+      byName[ck] = nt;
+      resolver[ck] = nt.id;
+    }
+    function resolveTag(n) {
+      var k = String(n || "").trim().toLowerCase();
+      if (!k) return null;
+      if (k in resolver) return resolver[k];
+      return byName[k] ? byName[k].id : null;
+    }
     var now = Date.now(), added = 0;
     shared.forEach(function (s) {
       if (!(isFinite(s.start) && isFinite(s.end) && s.end > s.start)) return;
@@ -1240,7 +1333,7 @@
         .filter(function (sg) { return sg && sg.end > sg.start; })
         .map(function (sg) {
           return { id: uid(), startMs: sg.start, endMs: sg.end,
-            tagIds: (sg.tags || []).map(function (n) { return tagByName[String(n || "").trim().toLowerCase()]; }).filter(Boolean),
+            tagIds: (sg.tags || []).map(resolveTag).filter(Boolean),
             lunchMinutes: sg.lunchMinutes == null ? -1 : sg.lunchMinutes,
             breakMinutes: sg.breakMinutes == null ? -1 : sg.breakMinutes,
             latitude: sg.latitude == null ? null : sg.latitude,
@@ -1249,7 +1342,7 @@
         });
       state.shifts.push({ id: uid(), startMs: s.start, endMs: s.end, notes: s.notes || "",
         breakMinutes: s.breakMinutes || 0, employerId: 0, rate: 0, retroactive: !!s.retroactive,
-        tagIds: (s.tags || []).map(function (n) { return tagByName[String(n || "").trim().toLowerCase()]; }).filter(Boolean),
+        tagIds: (s.tags || []).map(resolveTag).filter(Boolean),
         personIds: [], latitude: s.latitude == null ? null : s.latitude,
         longitude: s.longitude == null ? null : s.longitude,
         createdAt: now, updatedAt: now, segments: segs });
@@ -1802,6 +1895,22 @@
       return '<label class="check"><input type="checkbox" class="pd-share-sel" data-idx="' + i + '"' + (si.selected[i] ? " checked" : "") + "> " + esc(line) + "</label>";
     }).join("");
     if (si.selected.every(function (c) { return !c; })) h += '<p class="hint">' + esc(S("import_none_selected", "")) + "</p>";
+    // Značky v balíku: pre každú voľba — pridať ako novú / spáriť s existujúcou / vynechať.
+    var tagKeys = Object.keys(si.tagChoices || {});
+    if (tagKeys.length) {
+      h += '<div class="subhead">' + esc(S("web_import_tags_title", "Značky v importe")) + '</div>' +
+        '<p class="hint">' + esc(S("web_import_tags_hint", "")) + "</p>";
+      h += tagKeys.map(function (k) {
+        var c = si.tagChoices[k];
+        var opts = '<option value="add"' + (c.mode === "add" ? " selected" : "") + ">" + esc(S("web_import_tag_add", "Pridať ako novú")) + "</option>" +
+          '<option value="skip"' + (c.mode === "skip" ? " selected" : "") + ">" + esc(S("web_import_tag_skip", "Vynechať")) + "</option>" +
+          state.tags.map(function (t) {
+            return '<option value="map:' + esc(t.id) + '"' + (c.mode === "map" && String(c.tagId) === String(t.id) ? " selected" : "") + ">" + esc(t.name) + "</option>";
+          }).join("");
+        return '<div class="row" style="justify-content:space-between"><span>' + esc(c.name) + "</span>" +
+          '<select class="pd-tagmap" data-name="' + esc(k) + '" style="width:auto;min-width:40%;max-width:70%">' + opts + "</select></div>";
+      }).join("");
+    }
     h += '<div class="row"><button class="btn" id="pd-share-import" type="button">' + esc(S("import_confirm", "Importovať")) + "</button></div>";
     return h;
   }
@@ -2883,8 +2992,9 @@
     h += '<div class="kv"><span>' + esc(S("web_people_list", "Osoby")) + "</span><b>" + nP + "</b></div>";
     h += '<p class="hint">PWA · GitHub Pages · ' + esc(location.host || "offline") + " · " + esc(S("web_data_local", "Dáta len v zariadení")) + "</p>";
     h += '<p class="hint">' + esc(S("web_timezone_label", "Časové pásmo")) + ": " + esc(Intl.DateTimeFormat().resolvedOptions().timeZone || "") + " · " + esc(new Date().toString().slice(0, 33)) + "</p>";
-    h += '<p class="hint">SW: ' + esc(window.pdVersion || "—") + "</p>";
-    h += '<div class="row"><button class="btn outline small" id="pd-about-export" type="button">' + esc(S("web_local_export", "")) + "</button></div>";
+    h += '<p class="hint">SW: ' + esc(window.pdVersion || "—") + " · " + esc(S("web_version", "Verzia")) + ": " + esc(APP_VERSION) + "</p>";
+    h += '<div class="row"><button class="btn outline small" id="pd-about-news" type="button">' + esc(S("web_whats_new_title", "Novinky")) + "</button>" +
+      '<button class="btn outline small" id="pd-about-export" type="button">' + esc(S("web_local_export", "")) + "</button></div>";
     h += "</section>";
     return h;
   }
@@ -2931,7 +3041,7 @@
     state.wizardDone = true;
     wizard.open = false;
     if (wizard.wrap) { wizard.wrap.remove(); wizard.wrap = null; }
-    saveState().then(function () { render(); });
+    saveState().then(function () { render(); if (!locked) showWhatsNew(function () { showBackupOverlay(); }); });
   }
   function wizardNext() {
     wizardCollectStep();
@@ -3205,6 +3315,67 @@
     });
     wrap.querySelector("#pd-bk-cancel").addEventListener("click", function () { backupOverlayDismissed = true; close(); });
   }
+  // ---- Novinky po aktualizácii ----
+  // Raz po prechode na novú verziu sa ukáže dialóg „Novinky“ a **vydrží**:
+  // zobrazuje sa pri každom štarte, kým ich užívateľ nepotvrdí tlačidlom
+  // (OK), najviak 3-krát — auto-aktualizácia ani zatvorenie krížikom ich
+  // teda nestratia (započítavanie zobrazení je v localStorage, prežije reload).
+  // Úplne prvé spustenie nič nezobrazuje (sprievodca rieši onboarding);
+  // staršia inštalácia bez značiek sa pri štarte správa ako aktualizácia.
+  // Zo záložky O aplikácii sa dajú otvoriť manuálne (vždy všetky verzie).
+  function whatsNewEntries() {
+    var raw = null;
+    try { raw = localStorage.getItem("pd_whatsnew_seen"); } catch (e) {}
+    var o = {};
+    try { o = JSON.parse(raw || "{}") || {}; } catch (e) { o = {}; }
+    if (!o || typeof o !== "object" || Array.isArray(o)) o = {};
+    for (var k in o) if (typeof o[k] !== "object" || o[k] === null) o[k] = { n: 1, ok: true };
+    return { firstRun: raw == null, entries: o };
+  }
+  function whatsNewSave(o) { try { localStorage.setItem("pd_whatsnew_seen", JSON.stringify(o)); } catch (e) {} }
+  // Potvrdenie tlačidlom: všetky známe verzie sa už neopakujú.
+  function whatsNewConfirm(o) {
+    WHATS_NEW.forEach(function (e) {
+      var v = o[e.version] || { n: 0, ok: false };
+      o[e.version] = { n: v.n || 0, ok: true };
+    });
+    whatsNewSave(o);
+  }
+  function showWhatsNew(onDone, fromStartup, manual) {
+    var sn = whatsNewEntries();
+    var isUpgrade = sn.firstRun && fromStartup && state.wizardDone; // existujúca inštalácia bez značiek
+    if (sn.firstRun && !isUpgrade && !manual) {
+      whatsNewConfirm(sn.entries);
+      if (onDone) onDone();
+      return;
+    }
+    var fresh = manual ? WHATS_NEW.slice() : WHATS_NEW.filter(function (e) {
+      var v = sn.entries[e.version] || { n: 0, ok: false };
+      return !v.ok && (v.n || 0) < 3;
+    });
+    if (!fresh.length) { if (onDone) onDone(); return; }
+    // Započítaj zobrazenie hneď — reload uprostred čítania ich nezabije,
+    // ale 3. zobrazenie je posledné aj bez potvrdenia.
+    fresh.forEach(function (e) {
+      var v = sn.entries[e.version] || { n: 0, ok: false };
+      sn.entries[e.version] = { n: (v.n || 0) + 1, ok: false };
+    });
+    whatsNewSave(sn.entries);
+    var body = fresh.map(function (e) {
+      return '<h4>' + esc(F("web_whats_new_version", [e.version], "")) + "</h4><ul>" +
+        e.keys.map(function (k) { return "<li>" + esc(S(k, "")) + "</li>"; }).join("") + "</ul>";
+    }).join("");
+    var wrap = document.createElement("div");
+    wrap.className = "pd-news-overlay";
+    wrap.innerHTML = '<div class="pd-backup-card pd-news-card" role="dialog" aria-modal="true" aria-label="' + esc(S("web_whats_new_title", "Novinky")) + '">' +
+      "<h3>" + esc(S("web_whats_new_title", "Novinky")) + "</h3>" + body +
+      '<div class="row end" style="margin-top:12px"><button class="btn" id="pd-news-ok" type="button">' + esc(S("web_whats_new_ok", "Zavrieť")) + "</button></div></div>";
+    document.body.appendChild(wrap);
+    function close() { wrap.remove(); if (onDone) onDone(); }
+    function confirmAndClose() { whatsNewConfirm(sn.entries); close(); }
+    wrap.addEventListener("click", function (ev) { if (ev.target === wrap) close(); });
+    wrap.querySelector("#pd-news-ok").addEventListener("click", confirmAndClose);
+  }
   function start() {
     var lang = PDI18n.detect();
     PDI18n.ensure(lang).then(function () {
@@ -3240,9 +3411,28 @@
       saveState();
       maybeBackupNotify();
       // Úvodný sprievodca: raz, aj pre staršie inštalácie (vlastný príznak).
-      // Kým nie je prejdený, pripomienka zálohy ho neprekrýva.
-      if (!locked && !state.wizardDone) showWizard();
-      else showBackupOverlay();
+      // Kým nie je prejdený, pripomienka zálohy aj novinky ho neprekrývajú —
+      // novinky sa ukážu po jeho dokončení, inak hneď.
+      // Aktualizácia aplikácie: toast po auto-reloade zo strany service workera.
+      try {
+        if (sessionStorage.getItem("pd_updated_reload") === "1") {
+          sessionStorage.removeItem("pd_updated_reload");
+          setTimeout(function () { toast(S("web_updated_toast", "Appka bola aktualizovaná.")); }, 600);
+        }
+      } catch (e) {}
+      // Novinky a pripomienka zálohy čakajú, kým čakajúca aktualizácia
+      // nepreberie novú verziu (auto-reload by ich zabil v polovici čítania).
+      // Fallback 6 s: keby sa update z nejakého dôvodu neaplikoval, dialógy
+      // sa predsa len ukážu.
+      function startupDialogs() {
+        if (!locked) {
+          if (!state.wizardDone) showWizard();
+          else showWhatsNew(function () { showBackupOverlay(); }, true);
+        }
+      }
+      if (window.pdUpdatePending && window.pdUpdatePending() === true) {
+        setTimeout(startupDialogs, 6000);
+      } else startupDialogs();
       window.addEventListener("hashchange", function () { parseRoute(); render(); window.scrollTo(0, 0); });
       // Online/offline prekreslenie badge.
       if (window.pdScheduleReminders) window.pdScheduleReminders();
