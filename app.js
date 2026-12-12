@@ -121,8 +121,9 @@
   var route = { name: "prehlad", param: null };
   // Verzia appky (musí sedieť s APP_VERSION v sw.js). Čo je nového sa ukáže
   // raz po aktualizácii (porovnáva sa cez localStorage, pozri showWhatsNew).
-  var APP_VERSION = "1.4.0";
+  var APP_VERSION = "1.4.1";
   var WHATS_NEW = [
+    { version: "1.4.1", keys: ["web_whatsnew_141_lock", "web_whatsnew_141_lunch"] },
     { version: "1.4.0", keys: ["web_whatsnew_140_import", "web_whatsnew_140_update"] }
   ];
   var ui = { monthKey: null, sumFrom: "", sumTo: "", empFilter: "", tagFilter: "", empFilterSum: "", tagFilterSum: "",
@@ -580,7 +581,7 @@
     if (route.name === "nastavenia") bindNastavenia();
     if (route.name === "o-aplikacii") {
       var ab2 = $("pd-about-export"); if (ab2) ab2.addEventListener("click", exportJson);
-      var nb2 = $("pd-about-news"); if (nb2) nb2.addEventListener("click", function () { showWhatsNew(null, true); });
+      refreshStorageLine();
     }
     bindOngoingActions();
     renderedKey = route.name + "/" + (route.param || "");
@@ -931,15 +932,15 @@
     html += "</section>";
 
     // Pripomienka JSON zálohy (dáta sú len v zariadení) — interval je
-    // nastaviteľný (predvolené raz týždenne, 0 = vypnuté).
+    // nastaviteľný (predvolené raz týždenne, 0 = vypnuté), 3.5 = dvakrát
+    // do týždňa. Telo povie aj, koľko dní uplynulo od poslednej zálohy.
     var remindDays = Number(state.settings.backupRemindDays);
     if (!isFinite(remindDays) || remindDays < 0) remindDays = 7;
     var lastExp = Number(state.settings.lastExportAt) || 0;
     var snooze = Number(state.settings.backupSnoozeUntil) || 0;
     if (remindDays > 0 && (!lastExp || Date.now() - lastExp > remindDays * 86400000) && Date.now() >= snooze) {
-      var when = lastExp ? new Date(lastExp).toLocaleDateString(PDI18n.current()) : "";
       html += '<section class="card subtle"><div class="row" style="margin:0;justify-content:space-between;flex-wrap:wrap;gap:8px"><span class="hint">' +
-        esc(when ? F("web_backup_remind", [when], "") : S("web_backup_never", "")) + "</span>" +
+        esc(backupRemindBody()) + "</span>" +
         '<button class="btn outline small" id="pd-backup-now" type="button">' + esc(S("web_local_export", "Záloha")) + "</button></div></section>";
     }
     // Obsadenosť úložiska: keď sa stránka blíži ku kvóte, navrhni stiahnutie
@@ -980,11 +981,15 @@
     var rule = rules.get(sh.employerId || 0);
     var worked = PDCalc.workDuration({ startMs: sh.startMs, endMs: sh.endMs }, sh.segments || [], !!wm[sh.employerId || 0]);
     var isLunch = (sh.breakMinutes || 0) > 0 && worked > (rule.thresholdMinutes || 0);
+    // Automatický odpočet obedu (30 min po prekročení prahu) — v zozname
+    // doteraz neviditeľný: čistý čas bol menší než Od–Do bez vysvetlenia.
+    var lunchDed = PDCalc.lunchDeduction(sh.startMs, sh.endMs, rule, sh.segments || [], !!wm[sh.employerId || 0]);
     var h = '<article class="shift"><div class="shift-main">' +
       '<div class="shift-date">' + esc(dateStr) + " " + esc(hhmm(sh.startMs)) + "–" + esc(hhmm(sh.endMs)) + "</div>" +
       '<div class="shift-dur"><b>' + esc(fmtDur(net, tf)) + "</b>" +
       (sh.breakMinutes ? " · " + (sh.breakMinutes || 0) + " min " + esc(S("web_local_break", "Prestávka")) +
         (isLunch ? " (" + esc(S("web_lunch_break", "obedová prestávka")) + ")" : "") : "") +
+      (lunchDed > 0 ? " · " + esc(F("web_lunch_deducted", [fmtDur(lunchDed, tf)], "Obed odpočítaný (%1$s)")) : "") +
       (emp ? " · " + esc(emp.name) : "") +
       ((sh.latitude != null && sh.longitude != null) ? " · " + esc(S("web_local_location", "Poloha")) : "") +
       (enr.people.length ? " · " + esc(enr.people.map(function (p) { return p.name; }).join(", ")) : "") +
@@ -1436,6 +1441,43 @@
     }).join("");
   }
 
+  // Náhľad odpracovaného času v editore: rovnaký prepočet ako v zozname
+  // (netDuration so pravidlom obedu zamestnávateľa), takže číslo v editore
+  // sedí s tým, čo sa po uložení ukáže v prehľade. Keď pravidlo obedu
+  // zamestnávateľa hovorí, že sa 30 min odpočíta, hint to povie výslovne —
+  // rozdiel Od–Do a "čistý čas" by inak nikto nevysvetlil.
+  function editorLunchHintText(ed) {
+    var date = parseIsoDate(ed.date);
+    if (!date) return "";
+    var wall = !!wallMap()[ed.employerId || 0];
+    var rule = lunchRules().get(ed.employerId || 0);
+    var startMs = 0, endMs = 0, segs = [];
+    if (ed.segments.length) {
+      for (var i = 0; i < ed.segments.length; i++) {
+        var sf = parseHhMm(ed.segments[i].from), st = parseHhMm(ed.segments[i].to);
+        if (!sf || !st) return "";
+        var s = new Date(date.getFullYear(), date.getMonth(), date.getDate(), sf.h, sf.m, 0, 0).getTime();
+        var e = new Date(date.getFullYear(), date.getMonth(), date.getDate(), st.h, st.m, 0, 0).getTime();
+        if (e > s) segs.push({ startMs: s, endMs: e });
+      }
+      if (!segs.length) return "";
+    } else {
+      var f = parseHhMm(ed.from), t = parseHhMm(ed.to);
+      if (!f || !t) return "";
+      startMs = new Date(date.getFullYear(), date.getMonth(), date.getDate(), f.h, f.m, 0, 0).getTime();
+      endMs = new Date(date.getFullYear(), date.getMonth(), date.getDate(), t.h, t.m, 0, 0).getTime();
+      if (endMs === startMs) return "";
+      if (endMs < startMs) endMs += 86400000; // cez polnoc, ako saveEditor
+      if (endMs - startMs > 24 * 3600000) return "";
+    }
+    var tf = state.settings.timeFormat === "hours_minutes" ? "hours_minutes" : "decimal";
+    var lunchDed = PDCalc.lunchDeduction(startMs, endMs, rule, segs, wall);
+    var net = PDCalc.netDuration(startMs, endMs, rule, ed.breakMinutes || 0, segs, wall);
+    var txt = S("web_worked", "Odpracované") + ": " + fmtDur(net, tf);
+    if (lunchDed > 0) txt += " · " + F("web_lunch_deducted", [fmtDur(lunchDed, tf)], "Obed odpočítaný (%1$s)");
+    return txt;
+  }
+
   function viewEditor() {
     var ed = ui.editor || blankEditor(null);
     var isEdit = !!ed.id;
@@ -1450,6 +1492,9 @@
       '<label class="field"><span>' + esc(S("web_local_to", "Do")) + '</span><div class="row" style="margin:0"><input type="time" id="pd-to" value="' + esc(ed.to) + '" style="flex:1"><button class="btn outline small" id="pd-now-to" type="button">' + esc(S("now", "Teraz")) + "</button></div></label>") +
       '<label class="field"><span>' + esc(S("web_extra_break_min", "Prestávka navyše (min)")) + '</span><input type="number" min="0" max="180" id="pd-break" value="' + esc(ed.breakMinutes) + '"></label>' +
       '<label class="field"><span>' + esc(S("web_rate_per_hour", "Sadzba €/h")) + '</span><input type="text" inputmode="decimal" id="pd-rate" value="' + esc(ed.rate) + '"></label></div>' +
+      // Živý náhľad: čistý čas + informácia, že sa odpočítal obed (pravidlo
+      // zamestnávateľa). bindEditor ho aktualizuje pri zmene polí.
+      '<p class="hint" id="pd-lunch-hint">' + esc(editorLunchHintText(ed)) + "</p>" +
       '<label class="check"><input type="checkbox" id="pd-retro"' + (ed.retroactive ? " checked" : "") + "> " + esc(S("web_retroactive", "Pridané spätne")) + "</label>" +
       '<label class="field"><span>' + esc(S("notes", "Poznámka")) + '</span><textarea id="pd-note" rows="2">' + esc(ed.notes) + "</textarea></label>";
     // Poloha (prepínač v Nastaveniach ju aj naozaj skryje — doteraz bol mŕtvy).
@@ -1557,6 +1602,22 @@
 
   function bindEditor() {
     if (!$("pd-save")) return;
+    // Živý náhľad obedu/čistého času: zmena dátumu, Od/Do, prestávky,
+    // zamestnávateľa (pravidlo obedu) alebo časov úsekov ho prepočíta.
+    var hintEl = $("pd-lunch-hint");
+    if (hintEl) {
+      var updHint = function () {
+        collectEditor();
+        hintEl.textContent = editorLunchHintText(ui.editor);
+      };
+      ["pd-date", "pd-from", "pd-to", "pd-break", "pd-employer"].forEach(function (id) {
+        var el = $(id);
+        if (el) el.addEventListener("change", updHint);
+      });
+      document.querySelectorAll("[data-seg-from],[data-seg-to]").forEach(function (el) {
+        el.addEventListener("change", updHint);
+      });
+    }
     var nf = $("pd-now-from"), nt = $("pd-now-to");
     if (nf) nf.addEventListener("click", function () {
       var emp = $("pd-employer").value;
@@ -2613,7 +2674,7 @@
         return '<button class="chip' + (st.theme === x[0] ? " on" : "") + '" data-theme="' + x[0] + '" type="button">' + esc(x[1]) + "</button>";
       }).join("") + "</div>" +
       '<label class="field"><span>' + esc(S("accent_section", "Farba aplikácie")) + '</span><input type="color" id="pd-accent" value="' + esc(st.accent || "#1565C0") + '"></label>' +
-      '<label class="field"><span>' + esc(S("web_time_format_decimal", "Formát")) + '</span><select id="pd-tf"><option value="decimal"' + (st.timeFormat !== "hours_minutes" ? " selected" : "") + ">" + esc(S("web_time_format_decimal", "Desiatkovo")) + '</option><option value="hours_minutes"' + (st.timeFormat === "hours_minutes" ? " selected" : "") + ">" + esc(S("web_time_format_hhmm", "Hodiny:minúty")) + "</option></select></label>" + setClose();
+      '<label class="field"><span>' + esc(S("web_time_format_label", "Zobrazovanie rozsahu času")) + '</span><select id="pd-tf"><option value="decimal"' + (st.timeFormat !== "hours_minutes" ? " selected" : "") + ">" + esc(S("web_time_format_decimal", "Desiatkovo")) + '</option><option value="hours_minutes"' + (st.timeFormat === "hours_minutes" ? " selected" : "") + ">" + esc(S("web_time_format_hhmm", "Hodiny:minúty")) + "</option></select></label>" + setClose();
     h += setOpen(S("web_shifts_card_title", "Zmeny")) +
       '<div class="grid2"><label class="field"><span>' + esc(S("web_month_start_label", "Začiatok mesiaca")) + '</span><input type="number" min="1" max="28" id="pd-monthstart" value="' + esc(st.monthStartDay || 1) + '"></label>' +
       '<label class="field"><span>' + esc(S("web_set_shift_length", "Dĺžka novej zmeny")) + '</span><input type=\'number\' min=\'60\' max=\'960\' step=\'15\' id=\'pd-shiftlen\' value=\'' + esc(st.shiftLengthMinutes || 480) + "'></label>" +
@@ -2733,6 +2794,8 @@
       (state.settings.lastExportAt
         ? '<p class="hint">' + esc(F("web_last_export", [new Date(state.settings.lastExportAt).toLocaleString(PDI18n.current())], "")) + "</p>"
         : "") +
+      // Odhad použitého miesta: číta sa pri otvorení Nastavení (refreshStorageLine).
+      '<p class="hint" id="pd-storage-line">' + esc(storageLine()) + "</p>" +
       '<div class="row"><button class="btn outline small" id="pd-export" type="button">' + esc(S("web_local_export", "")) + "</button>" +
       '<label class="btn outline small">' + esc(S("web_local_import", "")) + '<input type="file" accept="application/json" id="pd-import" hidden></label>' +
       '<button class="btn danger small" id="pd-clear" type="button">' + esc(S("web_local_clear", "")) + "</button></div>" +
@@ -2758,7 +2821,9 @@
     var wall = $("pd-wall"), loc = $("pd-locen");
     var lc = $("pd-lunchcount"), sc = $("pd-shiftcount"), csvtf = $("pd-csvtf");
     var bi = $("pd-backup-interval");
-    if (bi) state.settings.backupRemindDays = parseInt(bi.value, 10) || 0;
+    // Interval môže byť aj desatinný (3.5 = dvakrát do týždňa) — parseInt
+    // by ho odrazil na 3, preto parseFloat s klampom na ≥ 0.
+    if (bi) state.settings.backupRemindDays = Math.max(0, parseFloat(bi.value) || 0);
     if (ms) state.settings.monthStartDay = Math.min(28, Math.max(1, parseInt(ms.value, 10) || 1));
     if (sl) state.settings.shiftLengthMinutes = Math.min(960, Math.max(60, parseInt(sl.value, 10) || 480));
     if (rr) state.settings.roundingMinutes = parseInt(rr.value, 10) || 0;
@@ -2824,6 +2889,8 @@
   }
 
   function bindNastavenia() {
+    // Čerstvý odhad úložiska (hlavička sa počítala pri štarte appky).
+    refreshStorageLine();
     document.querySelectorAll("[data-lang]").forEach(function (b) {
       b.addEventListener("click", function () {
         collectGeneralSilent();
@@ -2998,11 +3065,23 @@
     h += '<div class="kv"><span>' + esc(S("web_stat_employers", "Zamestnávatelia")) + "</span><b>" + nE + "</b></div>";
     h += '<div class="kv"><span>' + esc(S("web_people_list", "Osoby")) + "</span><b>" + nP + "</b></div>";
     h += '<p class="hint">PWA · GitHub Pages · ' + esc(location.host || "offline") + " · " + esc(S("web_data_local", "Dáta len v zariadení")) + "</p>";
+    // Odhad použitého miesta — číta sa pri otvorení záložky (refreshStorageLine).
+    h += '<p class="hint" id="pd-storage-line">' + esc(storageLine()) + "</p>";
     h += '<p class="hint">' + esc(S("web_timezone_label", "Časové pásmo")) + ": " + esc(Intl.DateTimeFormat().resolvedOptions().timeZone || "") + " · " + esc(new Date().toString().slice(0, 33)) + "</p>";
     h += '<p class="hint">SW: ' + esc(window.pdVersion || "—") + " · " + esc(S("web_version", "Verzia")) + ": " + esc(APP_VERSION) + "</p>";
-    h += '<div class="row"><button class="btn outline small" id="pd-about-news" type="button">' + esc(S("web_whats_new_title", "Novinky")) + "</button>" +
-      '<button class="btn outline small" id="pd-about-export" type="button">' + esc(S("web_local_export", "")) + "</button></div>";
+    h += '<div class="row"><button class="btn outline small" id="pd-about-export" type="button">' + esc(S("web_local_export", "")) + "</button></div>";
     h += "</section>";
+    // Kompletný zoznam vylepšení — všetky verzie z WHATS_NEW (nie len
+    // najnovšia), rovnaké kľúče ako v dialógu Novinky. Zbaliteľná karta,
+    // rovnaký vzor ako kategórie nastavení, inak dlhý zoznam pretečie kartu.
+    if (WHATS_NEW.length) {
+      h += '<details class="card set"><summary><span>' + esc(S("web_whats_new_title", "Novinky")) +
+        '</span><span class="chev" aria-hidden="true"></span></summary><div class="setbody">' +
+        WHATS_NEW.map(function (e) {
+          return '<div class="kv"><b>' + esc(F("web_whats_new_version", [e.version], "")) + "</b></div><ul>" +
+            e.keys.map(function (k) { return "<li>" + esc(S(k, "")) + "</li>"; }).join("") + "</ul>";
+        }).join("") + "</div></details>";
+    }
     return h;
   }
 
@@ -3012,10 +3091,10 @@
   // alebo nepreskočia. Zmeny sa aplikujú naživo, uložia pri Dokončiť/Preskočiť.
   var WIZARD_STEPS = ["theme_section", "web_earn_estimate", "backup_section", "web_lunch_legend", "web_local_lock"];
   var WIZARD_FALLBACK = ["Téma", "Odhad", "Záloha", "Obed", "Zámok"];
-  var wizard = { open: false, step: 0, wrap: null };
+  var wizard = { open: false, step: 0, wrap: null, lockOn: false };
   function showWizard() {
     if (wizard.open) return;
-    wizard = { open: true, step: 0, wrap: null };
+    wizard = { open: true, step: 0, wrap: null, lockOn: false };
     var wrap = document.createElement("div");
     wrap.className = "pd-wizard-overlay";
     wrap.innerHTML = '<div class="pd-wizard-card" role="dialog" aria-modal="true" aria-label="' + esc(S("web_wizard_title", "Úvodný sprievodca")) + '">' +
@@ -3063,7 +3142,11 @@
       wizardRenderStep();
       return;
     }
-    // Posledný krok (zámok): PIN podľa pravidiel zámku; prázdne = bez zmeny.
+    // Posledný krok (zámok): zámok sa zapína výslovne políčkom; bez neho
+    // Dokončiť len uloží a skončí (žiadny vynútený PIN). S políčkom platia
+    // pravidlá zámku: PIN podľa pravidiel, prázdne = bez zmeny.
+    var on = document.getElementById("pd-wz-lock");
+    if (on && !on.checked) { wizard.lockOn = false; wizardComplete(); return; }
     var a = document.getElementById("pd-wz-pin"), b = document.getElementById("pd-wz-pin2");
     if (a && a.value) {
       if (!(window.crypto && crypto.subtle && crypto.subtle.digest)) { toast(S("web_lock_no_https", "PIN vyžaduje zabezpečený kontext (HTTPS alebo localhost).")); return; }
@@ -3071,18 +3154,23 @@
       sha256(a.value).then(function (h) { state.lock = { enabled: true, hash: h }; wizardComplete(); });
       return;
     }
+    if (wizard.lockOn) { toast(S("lock_mismatch", "")); return; }
     wizardComplete();
   }
   function wizardCollectStep() {
     var st = state.settings;
-    if (wizard.step === 1) {
+    if (wizard.step === 0) {
+      var tf = document.getElementById("pd-wz-tf");
+      if (tf) st.timeFormat = tf.value === "hours_minutes" ? "hours_minutes" : "decimal";
+    } else if (wizard.step === 1) {
       var en = document.getElementById("pd-wz-earn");
       if (en) st.earningsEnabled = en.checked;
       var r = document.getElementById("pd-wz-rate");
       if (r) st.earningsRate = Math.min(10000, Math.max(0, parseDec(r.value, st.earningsRate || 0)));
     } else if (wizard.step === 2) {
       var s = document.getElementById("pd-wz-backup");
-      if (s) st.backupRemindDays = parseInt(s.value, 10) || 0;
+      // 3.5 = dvakrát do týždňa — parseFloat, parseInt by odrazil na 3.
+      if (s) st.backupRemindDays = Math.max(0, parseFloat(s.value) || 0);
     } else if (wizard.step === 3) {
       var d = document.getElementById("pd-wz-deduct");
       if (d) st.deductLunch = d.checked;
@@ -3112,7 +3200,8 @@
         return '<button class="chip' + (st.theme === x[0] ? " on" : "") + '" data-wz-theme="' + x[0] + '" type="button">' + esc(S(x[1], x[2])) + "</button>";
       }).join("");
       return '<div class="chips">' + chips + "</div>" +
-        '<label class="field"><span>' + esc(S("accent_section", "Farba aplikácie")) + '</span><input type="color" id="pd-wz-accent" value="' + esc(st.accent || "#1565C0") + '"></label>';
+        '<label class="field"><span>' + esc(S("accent_section", "Farba aplikácie")) + '</span><input type="color" id="pd-wz-accent" value="' + esc(st.accent || "#1565C0") + '"></label>' +
+        '<label class="field"><span>' + esc(S("web_time_format_label", "Zobrazovanie rozsahu času")) + '</span><select id="pd-wz-tf"><option value="decimal"' + (st.timeFormat !== "hours_minutes" ? " selected" : "") + ">" + esc(S("web_time_format_decimal", "Desiatkovo")) + '</option><option value="hours_minutes"' + (st.timeFormat === "hours_minutes" ? " selected" : "") + ">" + esc(S("web_time_format_hhmm", "Hodiny:minúty")) + "</option></select></label>";
     }
     if (wizard.step === 1) {
       return '<label class="check"><input type="checkbox" id="pd-wz-earn"' + (st.earningsEnabled ? " checked" : "") + "> " + esc(S("web_include_earnings", "Započítať odhad")) + "</label>" +
@@ -3136,7 +3225,13 @@
     if (!(window.crypto && crypto.subtle && crypto.subtle.digest)) {
       return '<p class="hint">' + esc(S("web_lock_no_https", "PIN vyžaduje zabezpečený kontext (HTTPS alebo localhost).")) + "</p>";
     }
-    return '<p class="hint">' + esc(S("web_set_hint_lock", "")) + "</p>" +
+    // Políčko rozhoduje: bez neho kroku len prejde (užívateľ, ktorý zámok
+    // nechce, nie je nútený nič "preskočiť" — polia PIN sa ani neukážu).
+    // Predvolené je vypnuté.
+    var h = '<label class="check"><input type="checkbox" id="pd-wz-lock"' + (wizard.lockOn ? " checked" : "") + "> " +
+      esc(S("web_wizard_lock_enable", "Zapnúť zámok aplikácie")) + "</label>";
+    if (!wizard.lockOn) return h + '<p class="hint">' + esc(S("web_set_hint_lock", "")) + "</p>";
+    return h + '<p class="hint">' + esc(S("web_set_hint_lock", "")) + "</p>" +
       '<div class="row"><input type="password" inputmode="numeric" id="pd-wz-pin" autocomplete="new-password" placeholder="' + esc(S("lock_new_pin", "")) + '">' +
       '<input type="password" inputmode="numeric" id="pd-wz-pin2" autocomplete="new-password" placeholder="' + esc(S("lock_confirm_secret", "")) + '"></div>';
   }
@@ -3161,6 +3256,15 @@
         wizardCollectStep();
         saveState();
         wizardComplete();
+      });
+    } else if (wizard.step === WIZARD_STEPS.length - 1) {
+      // Krok zámku: políčko hneď ukáže/schoval polia PIN (wizardRenderStep
+      // by prekreslil celý krok, stačí telo — cesty Späť/Ďalej ich čítajú znova).
+      var lk = w.querySelector("#pd-wz-lock");
+      if (lk) lk.addEventListener("change", function () {
+        wizard.lockOn = lk.checked;
+        w.querySelector("#pd-wz-body").innerHTML = wizardStepHtml();
+        wizardBindStep();
       });
     }
   }
@@ -3270,12 +3374,43 @@
       return { usage: est.usage || 0, quota: est.quota };
     }).catch(function () { return null; });
   }
+  // Odhad použitého miesta ako riadok textu — "Úložisko: X MB z Y MB (Z %)".
+  // Bez údaje (privátny režim, starý prehliadač) vráti prázdny reťazec.
+  function storageLine() {
+    var s = ui.storage;
+    if (!s || !(s.quota > 0)) return "";
+    var mb = function (b) { return (Math.round(b / 1048576 * 10) / 10) + " MB"; };
+    var pct = Math.round(s.usage / s.quota * 100);
+    return F("web_storage_usage", [mb(s.usage), mb(s.quota)], "") + " (" + pct + " %)";
+  }
+  // Čerstvý prepočet pri otvorení obrazovky, kde sa číslo ukazuje — zapisuje
+  // priamo do elementu (žiadny re-render, aby nerozbil rozpísaný formulár).
+  function refreshStorageLine() {
+    estimateStorage().then(function (est) {
+      ui.storage = est;
+      var el = $("pd-storage-line");
+      if (el) el.textContent = storageLine();
+    });
+  }
   // Jednorazové notifikačné pripomienky zálohy (karta v prehľade svieti
   // vždy; notifikácia ide raz za interval, keď sú upozornenia zapnuté).
   function backupIntervalOptions() {
     return [[0, "web_backup_interval_off", "Vypnuté"], [1, "web_backup_interval_daily", "Raz denne"],
-      [7, "web_backup_interval_weekly", "Raz týždenne"], [14, "web_backup_interval_biweekly", "Raz za dva týždne"],
-      [30, "web_backup_interval_monthly", "Raz mesačne"], [90, "web_backup_interval_quarterly", "Raz za štvrťrok"]];
+      [3.5, "web_backup_interval_twice_weekly", "Dvakrát do týždňa"], [7, "web_backup_interval_weekly", "Raz týždenne"],
+      [14, "web_backup_interval_biweekly", "Raz za dva týždne"], [30, "web_backup_interval_monthly", "Raz mesačne"],
+      [90, "web_backup_interval_quarterly", "Raz za štvrťrok"]];
+  }
+  // Telo pripomienky zálohy — posledná záloha + poznámka o počte dní od nej
+  // (karta Prehľadu, notifikácia aj priehľadné okno používajú to isté).
+  function backupRemindBody() {
+    var lastExp = Number(state.settings.lastExportAt) || 0;
+    var body = lastExp ? F("web_backup_remind", [new Date(lastExp).toLocaleDateString(PDI18n.current())], "")
+      : S("web_backup_never", "");
+    if (lastExp) {
+      var days = Math.floor((Date.now() - lastExp) / 86400000);
+      if (days > 0) body += " · " + F("web_backup_days_since", [days], "");
+    }
+    return body;
   }
   function backupDue() {
     var days = Number(state.settings.backupRemindDays);
@@ -3296,18 +3431,14 @@
     if (!due || now - lastN < days * 86400000) return;
     state.settings.lastBackupNotifyAt = now;
     saveState();
-    var body = lastExp ? F("web_backup_remind", [new Date(lastExp).toLocaleDateString(PDI18n.current())], "")
-      : S("web_backup_never", "");
-    window.pdShowNotification(S("backup_section", "Záloha"), { body: body, tag: "pd-backup", url: "./#nastavenia" });
+    window.pdShowNotification(S("backup_section", "Záloha"), { body: backupRemindBody(), tag: "pd-backup", url: "./#nastavenia" });
   }
   // Pripomienka zálohy — priehľadné okno cez obrazovku: stiahnuť /
   // pripomenúť neskôr (snooze na deň) / zrušiť (len túto session).
   var backupOverlayDismissed = false;
   function showBackupOverlay() {
     if (backupOverlayDismissed || !backupDue()) return;
-    var lastExp = Number(state.settings.lastExportAt) || 0;
-    var body = lastExp ? F("web_backup_remind", [new Date(lastExp).toLocaleDateString(PDI18n.current())], "")
-      : S("web_backup_never", "");
+    var body = backupRemindBody();
     var wrap = document.createElement("div");
     wrap.className = "pd-backup-overlay";
     wrap.innerHTML = '<div class="pd-backup-card" role="dialog" aria-modal="true" aria-label="' + esc(S("backup_section", "Záloha")) + '">' +

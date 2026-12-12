@@ -4,7 +4,7 @@
  * https://<user>.github.io/<repo>/ aj na vlastnej doméne.
  * Verzia cache = APP_VERSION nižšie; bump pri vydaní.
  */
-var APP_VERSION = "1.4.0";
+var APP_VERSION = "1.4.1";
 var CACHE = "pd-pwa-pages-" + APP_VERSION;
 
 var PRECACHE = [
