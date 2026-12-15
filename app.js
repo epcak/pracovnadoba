@@ -121,12 +121,14 @@
   var route = { name: "prehlad", param: null };
   // Verzia appky (musí sedieť s APP_VERSION v sw.js). Čo je nového sa ukáže
   // raz po aktualizácii (porovnáva sa cez localStorage, pozri showWhatsNew).
-  var APP_VERSION = "1.4.1";
+  var APP_VERSION = "1.5.0";
   var WHATS_NEW = [
+    { version: "1.5.0", keys: ["web_whatsnew_150_material", "web_whatsnew_150_person_filter", "web_whatsnew_150_person_summary", "web_whatsnew_150_lunch_manual"] },
     { version: "1.4.1", keys: ["web_whatsnew_141_lock", "web_whatsnew_141_lunch"] },
     { version: "1.4.0", keys: ["web_whatsnew_140_import", "web_whatsnew_140_update"] }
   ];
   var ui = { monthKey: null, sumFrom: "", sumTo: "", empFilter: "", tagFilter: "", empFilterSum: "", tagFilterSum: "",
+    personFilter: "", personFilterSum: "",
     showArchivedTags: false, editingTag: null, editingEmployer: null, editingPerson: null,
     editor: null, cleanupDate: "", cleanupPreview: null, listLimit: 30, sumLimit: 30,
     shareImport: null, storage: null };
@@ -178,7 +180,11 @@
     });
   }
   function validShift(o) {
-    return o && typeof o === "object" && isFinite(o.startMs) && isFinite(o.endMs);
+    // lunchMode (manuálna voľba obedu) môže chýbať (staré zápisy = auto) alebo
+    // byť celé číslo 0..2 — čokoľvek iné je rozbitý zápis.
+    return o && typeof o === "object" && isFinite(o.startMs) && isFinite(o.endMs) &&
+      (o.lunchMode == null || (typeof o.lunchMode === "number" && o.lunchMode >= 0 &&
+        o.lunchMode <= 2 && o.lunchMode % 1 === 0));
   }
   function validState(o) {
     if (!o || typeof o !== "object" || !Array.isArray(o.shifts) || !Array.isArray(o.tags) ||
@@ -202,6 +208,12 @@
     if (!Array.isArray(state.tags)) state.tags = [];
     if (!Array.isArray(state.employers)) state.employers = [];
     if (!Array.isArray(state.persons)) state.persons = [];
+    // lunchMode: normalizuj na 0..2 (neznáma hodnota = auto), aby prepočet
+    // nikdy nečítal cudzí typ zo staršieho importu.
+    state.shifts.forEach(function (s) {
+      var lm = Number(s.lunchMode);
+      s.lunchMode = (isFinite(lm) && lm >= 0 && lm <= 2 && lm % 1 === 0) ? lm : 0;
+    });
   }
   function loadState() {
     return PDStore.getState().then(function (saved) {
@@ -270,7 +282,7 @@
     });
     return { id: sh.id, startMs: sh.startMs, endMs: sh.endMs, notes: sh.notes || "",
       breakMinutes: sh.breakMinutes || 0, employerId: sh.employerId || 0, rate: sh.rate || 0,
-      retroactive: !!sh.retroactive,
+      retroactive: !!sh.retroactive, lunchMode: sh.lunchMode || 0,
       latitude: sh.latitude != null ? sh.latitude : null,
       longitude: sh.longitude != null ? sh.longitude : null,
       tags: tags, segments: segs,
@@ -313,12 +325,57 @@
     // prežije každý innerHTML, handlery sa hromadia).
     if (th === "system") delete document.documentElement.dataset.theme;
     else document.documentElement.dataset.theme = th;
-    document.documentElement.style.setProperty("--primary", state.settings.accent || "#1565C0");
-    // theme-color meta (status bar inštalovanej PWA) sleduje motív, nie je
-    // statická #1565C0 aj v tmavom režime.
-    var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content",
-      th === "dark" ? "#141a22" : (th === "amoled" ? "#000000" : (state.settings.accent || "#1565C0")));
+    // Material You: celú MD3 farebnú schému postaví theme.js (presety sú
+    // 1:1 z Androidu Theme.kt, vlastný hex sa rozvinie tonálne). Meta
+    // theme-color (status bar) riadi tiež PDTheme — sleduje motív.
+    if (window.PDTheme) window.PDTheme.apply(th, state.settings.accent || "#1565C0");
+  }
+
+  // ------------------------------------------------ výber farby appky ---
+  // Presety ako na Androide (ColorSelector): okrúhle vzorky s titulkami
+  // accent_* stringov; vlastná farba zostáva voliteľným type=color na konci
+  // (kompatibilita so staršími uloženými nastaveniami — PDTheme z nej
+  // postaví tonálnu schému).
+  function accentPickerHtml(inputId) {
+    var cur = PDTheme.normalizeHex(state.settings.accent || "#1565C0") || "";
+    var h = '<div class="accentrow">';
+    h += PDTheme.PRESETS.map(function (p) {
+      return '<button type="button" class="preset' + (p.hex === cur ? " sel" : "") +
+        '" data-accent="' + p.hex + '" title="' + esc(S("accent_" + p.key, p.key)) +
+        '" style="background:' + p.hex + '" aria-label="' + esc(S("accent_" + p.key, p.key)) + '"></button>';
+    }).join("");
+    h += '<input type="color" id="' + esc(inputId) + '" value="' + esc(state.settings.accent || "#1565C0") +
+      '" title="' + esc(S("accent_section", "Farba aplikácie")) + '">';
+    h += "</div>";
+    return h;
+  }
+  // Klik na preset → uloží hex do settings.accent (rovnaký kľúč ako doteraz).
+  function bindAccentPicker(root, inputId, afterChange) {
+    var row = root.querySelector(".accentrow");
+    if (!row) return;
+    function markSel() {
+      var cur = PDTheme.normalizeHex(state.settings.accent || "#1565C0");
+      row.querySelectorAll("[data-accent]").forEach(function (x) {
+        x.classList.toggle("sel", x.getAttribute("data-accent") === cur);
+      });
+      var acc = row.querySelector("#" + inputId);
+      if (acc) acc.value = state.settings.accent || "#1565C0";
+    }
+    row.querySelectorAll("[data-accent]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        state.settings.accent = b.getAttribute("data-accent");
+        applyTheme();
+        markSel();
+        if (afterChange) afterChange();
+      });
+    });
+    var acc = row.querySelector("#" + inputId);
+    if (acc) acc.addEventListener("change", function () {
+      state.settings.accent = acc.value;
+      applyTheme();
+      markSel();
+      if (afterChange) afterChange();
+    });
   }
 
   // -------------------------------------------------- ciferník (čas) ---
@@ -720,8 +777,16 @@
       var ids = shiftTagIds(s).map(String);
       return ids.indexOf(String(ui.tagFilter)) >= 0;
     });
+    // Osoby prítomné v mesiaci (pre chipy filtra) — zbierajú sa PRED filtrom
+    // osoby, inak by aktívny filter schoval ostatné osoby z chipov.
+    var monthPeople = {};
+    list.forEach(function (s) { (s.personIds || []).forEach(function (id) { monthPeople[String(id)] = 1; }); });
+    if (ui.personFilter) list = list.filter(function (s) {
+      var ids = (s.personIds || []).map(String);
+      return ids.indexOf(String(ui.personFilter)) >= 0;
+    });
     list.sort(function (a, b) { return b.startMs - a.startMs; });
-    return { list: list, fromMs: fromMs, toMs: toMs, rules: rules, wm: wm };
+    return { list: list, fromMs: fromMs, toMs: toMs, rules: rules, wm: wm, people: monthPeople };
   }
   function shiftTagIds(sh) {
     var ids = (sh.tagIds || []).slice();
@@ -789,7 +854,7 @@
     list.forEach(function (s) {
       var k = isoDate(new Date(s.startMs));
       if (idx[k] == null) return;
-      days[idx[k]].min += PDCalc.netDuration(s.startMs, s.endMs, m.rules.get(s.employerId || 0), s.breakMinutes || 0,
+      days[idx[k]].min += PDCalc.netDuration(s.startMs, s.endMs, PDCalc.lunchRuleFor(m.rules, s.employerId || 0, s.lunchMode || 0), s.breakMinutes || 0,
         (s.segments || []).map(function (sg) { return { startMs: sg.startMs, endMs: sg.endMs }; }), !!m.wm[s.employerId || 0]);
     });
     var max = Math.max.apply(null, days.map(function (x) { return x.min; }).concat([1]));
@@ -915,6 +980,19 @@
         return '<a class="chip' + (String(ui.tagFilter) === String(t.id) ? " on" : "") + '" href="#prehlad" data-tag="' + esc(t.id) + '"><span class="dot" style="background:' + esc(t.color || "#1565C0") + '"></span>' + esc(t.name) + "</a>";
       }).join("") + "</div>";
     }
+    // Filter podľa osoby — jedna osoba naraz (ako zamestnávateľ), len osoby
+    // prítomné v mesiaci, podľa názvu.
+    var pbMap = personsById();
+    var peopleList = Object.keys(data.people || {}).map(function (k) { return pbMap[k]; })
+      .filter(Boolean)
+      .sort(function (a, b) { return String(a.name).localeCompare(String(b.name), undefined, { sensitivity: "base" }); });
+    if (peopleList.length) {
+      html += '<div class="subhead">' + esc(S("people", "Osoby")) + "</div><div class='chips'>";
+      html += '<a class="chip' + (!ui.personFilter ? " on" : "") + '" href="#prehlad" data-person="">' + esc(S("person_all", "Všetky osoby")) + "</a>";
+      html += peopleList.map(function (p) {
+        return '<a class="chip' + (String(ui.personFilter) === String(p.id) ? " on" : "") + '" href="#prehlad" data-person="' + esc(p.id) + '">' + esc(p.name) + "</a>";
+      }).join("") + "</div>";
+    }
     html += '<div class="row"><button class="btn text small" id="pd-month-today" type="button">' + esc(S("go_to_current_month", "Aktuálny mesiac")) + "</button></div>";
     html += "</section>";
 
@@ -967,7 +1045,9 @@
     var m = maps();
     var enr = enrichShift(sh, m);
     var rules = (data && data.rules) || m.rules, wm = (data && data.wm) || m.wm;
-    var net = PDCalc.netDuration(sh.startMs, sh.endMs, rules.get(sh.employerId || 0), sh.breakMinutes || 0,
+    // Manuálna voľba obedu na zmene prepíše pravidlo (lunchMode 1/2).
+    var rule = PDCalc.lunchRuleFor(rules, sh.employerId || 0, enr.lunchMode || 0);
+    var net = PDCalc.netDuration(sh.startMs, sh.endMs, rule, sh.breakMinutes || 0,
       (sh.segments || []).map(function (sg) { return { startMs: sg.startMs, endMs: sg.endMs }; }), !!wm[sh.employerId || 0]);
     var tf = state.settings.timeFormat === "hours_minutes" ? "hours_minutes" : "decimal";
     var emp = employerOf(sh.employerId);
@@ -978,7 +1058,6 @@
     var dateStr = d.getDate() + ". " + (d.getMonth() + 1) + ". " + d.getFullYear();
     // Obedová prestávka: zmena presahuje prah (lunchBreakCount pravidlo)
     // → pri prestávke sa povie, či je to obed (WorkTimeCalc štetec).
-    var rule = rules.get(sh.employerId || 0);
     var worked = PDCalc.workDuration({ startMs: sh.startMs, endMs: sh.endMs }, sh.segments || [], !!wm[sh.employerId || 0]);
     var isLunch = (sh.breakMinutes || 0) > 0 && worked > (rule.thresholdMinutes || 0);
     // Automatický odpočet obedu (30 min po prekročení prahu) — v zozname
@@ -1101,6 +1180,14 @@
       a.addEventListener("click", function (e) {
         e.preventDefault();
         ui.tagFilter = a.getAttribute("data-tag") || "";
+        ui.listLimit = 30;
+        render();
+      });
+    });
+    document.querySelectorAll("[data-person]").forEach(function (a) {
+      a.addEventListener("click", function (e) {
+        e.preventDefault();
+        ui.personFilter = a.getAttribute("data-person") || "";
         ui.listLimit = 30;
         render();
       });
@@ -1354,6 +1441,7 @@
         });
       state.shifts.push({ id: uid(), startMs: s.start, endMs: s.end, notes: s.notes || "",
         breakMinutes: s.breakMinutes || 0, employerId: 0, rate: 0, retroactive: !!s.retroactive,
+        lunchMode: 0,
         tagIds: (s.tags || []).map(resolveTag).filter(Boolean),
         personIds: [], latitude: s.latitude == null ? null : s.latitude,
         longitude: s.longitude == null ? null : s.longitude,
@@ -1375,7 +1463,7 @@
         from: pad(from.getHours()) + ":" + pad(from.getMinutes()),
         to: pad(to.getHours()) + ":" + pad(to.getMinutes()),
         notes: "", breakMinutes: 0, retroactive: false, rate: 0, employerId: empId || "",
-        tagIds: [], personIds: [], latitude: null, longitude: null, segments: [] };
+        lunchMode: 0, tagIds: [], personIds: [], latitude: null, longitude: null, segments: [] };
     }
     var d = new Date(shift.startMs);
     // Rozdelené: úseky sa editujú ako časy v ten istý deň (nesmú cez polnoc).
@@ -1392,6 +1480,7 @@
       notes: shift.notes || "", breakMinutes: shift.breakMinutes || 0,
       retroactive: !!shift.retroactive, rate: shift.rate || 0,
       employerId: shift.employerId ? String(shift.employerId) : "",
+      lunchMode: shift.lunchMode || 0,
       tagIds: (shift.tagIds || []).slice(), personIds: (shift.personIds || []).slice(),
       latitude: shift.latitude != null ? shift.latitude : null,
       longitude: shift.longitude != null ? shift.longitude : null,
@@ -1450,7 +1539,9 @@
     var date = parseIsoDate(ed.date);
     if (!date) return "";
     var wall = !!wallMap()[ed.employerId || 0];
-    var rule = lunchRules().get(ed.employerId || 0);
+    // Pravidlo obedu s manuálnym prepisom (lunchMode): obed bol → 30 min
+    // vždy, obed nebol → nikdy, auto → pravidlo zamestnávateľa/aplikácie.
+    var rule = PDCalc.lunchRuleFor(lunchRules(), ed.employerId || 0, ed.lunchMode || 0);
     var startMs = 0, endMs = 0, segs = [];
     if (ed.segments.length) {
       for (var i = 0; i < ed.segments.length; i++) {
@@ -1491,6 +1582,12 @@
       '<label class="field"><span>' + esc(S("web_local_from", "Od")) + '</span><div class="row" style="margin:0"><input type="time" id="pd-from" value="' + esc(ed.from) + '" style="flex:1"><button class="btn outline small" id="pd-now-from" type="button">' + esc(S("now", "Teraz")) + "</button></div></label>" +
       '<label class="field"><span>' + esc(S("web_local_to", "Do")) + '</span><div class="row" style="margin:0"><input type="time" id="pd-to" value="' + esc(ed.to) + '" style="flex:1"><button class="btn outline small" id="pd-now-to" type="button">' + esc(S("now", "Teraz")) + "</button></div></label>") +
       '<label class="field"><span>' + esc(S("web_extra_break_min", "Prestávka navyše (min)")) + '</span><input type="number" min="0" max="180" id="pd-break" value="' + esc(ed.breakMinutes) + '"></label>' +
+      // Manuálna voľba obedu celej zmeny (auto / obed bol / obed nebol) —
+      // prepíše pravidlo zamestnávateľa, pozri LunchRules.ruleFor.
+      '<label class="field"><span>' + esc(S("web_lunch_legend", "Obed")) + '</span><select id="pd-lunch-mode">' +
+      '<option value="0"' + (!(ed.lunchMode) ? " selected" : "") + ">" + esc(S("lunch_mode_auto", "Automaticky")) + "</option>" +
+      '<option value="1"' + (ed.lunchMode === 1 ? " selected" : "") + ">" + esc(S("lunch_mode_taken", "Obed bol")) + "</option>" +
+      '<option value="2"' + (ed.lunchMode === 2 ? " selected" : "") + ">" + esc(S("lunch_mode_skipped", "Obed nebol")) + "</option></select></label>" +
       '<label class="field"><span>' + esc(S("web_rate_per_hour", "Sadzba €/h")) + '</span><input type="text" inputmode="decimal" id="pd-rate" value="' + esc(ed.rate) + '"></label></div>' +
       // Živý náhľad: čistý čas + informácia, že sa odpočítal obed (pravidlo
       // zamestnávateľa). bindEditor ho aktualizuje pri zmene polí.
@@ -1566,6 +1663,9 @@
     ed.retroactive = $("pd-retro").checked;
     ed.employerId = $("pd-employer").value || "";
     ed.notes = $("pd-note").value || "";
+    // Manuálna voľba obedu celej zmeny (0 auto, 1 obed bol, 2 obed nebol).
+    var lmEl = $("pd-lunch-mode");
+    if (lmEl) { var lm = parseInt(lmEl.value, 10); ed.lunchMode = (lm >= 0 && lm <= 2) ? lm : 0; }
     // Poloha: keď je fieldset skrytý (prepínač), zachovaj uložené hodnoty.
     var latEl = $("pd-lat"), lonEl = $("pd-lon");
     if (latEl && lonEl) {
@@ -1610,7 +1710,7 @@
         collectEditor();
         hintEl.textContent = editorLunchHintText(ui.editor);
       };
-      ["pd-date", "pd-from", "pd-to", "pd-break", "pd-employer"].forEach(function (id) {
+      ["pd-date", "pd-from", "pd-to", "pd-break", "pd-employer", "pd-lunch-mode"].forEach(function (id) {
         var el = $(id);
         if (el) el.addEventListener("change", updHint);
       });
@@ -1771,11 +1871,13 @@
       sh.startMs = startMs; sh.endMs = endMs; sh.notes = ed.notes; sh.breakMinutes = ed.breakMinutes;
       sh.employerId = empId; sh.tagIds = ed.tagIds.slice(); sh.personIds = ed.personIds.slice();
       sh.latitude = ed.latitude; sh.longitude = ed.longitude; sh.rate = ed.rate; sh.retroactive = ed.retroactive;
+      sh.lunchMode = ed.lunchMode || 0;
       sh.segments = segs; sh.updatedAt = Date.now();
     } else {
       sh = { id: uid(), startMs: startMs, endMs: endMs, notes: ed.notes, breakMinutes: ed.breakMinutes,
         employerId: empId, tagIds: ed.tagIds.slice(), personIds: ed.personIds.slice(),
         latitude: ed.latitude, longitude: ed.longitude, rate: ed.rate, retroactive: ed.retroactive,
+        lunchMode: ed.lunchMode || 0,
         createdAt: Date.now(), updatedAt: Date.now(), segments: segs };
       state.shifts.push(sh);
     }
@@ -1815,7 +1917,7 @@
   }
   function summaryShifts() {
     var r = summaryRange();
-    if (!r) return { list: [], from: null, to: null, rules: lunchRules(), wm: wallMap() };
+    if (!r) return { list: [], from: null, to: null, rules: lunchRules(), wm: wallMap(), people: {} };
     var rules = lunchRules(), wm = wallMap();
     var list = state.shifts.filter(function (s) { return s.startMs >= r.from.getTime() && s.startMs <= r.to.getTime(); });
     if (ui.empFilterSum) list = list.filter(function (s) {
@@ -1826,8 +1928,16 @@
       var ids = shiftTagIds(s).map(String);
       return ids.indexOf(String(ui.tagFilterSum)) >= 0;
     });
+    // Osoby prítomné v období (pre výber filtra) — PRED filtrom osoby, inak by
+    // aktívny filter schoval ostatné osoby z ponuky.
+    var sumPeople = {};
+    list.forEach(function (s) { (s.personIds || []).forEach(function (id) { sumPeople[String(id)] = 1; }); });
+    if (ui.personFilterSum) list = list.filter(function (s) {
+      var ids = (s.personIds || []).map(String);
+      return ids.indexOf(String(ui.personFilterSum)) >= 0;
+    });
     list.sort(function (a, b) { return b.startMs - a.startMs; });
-    return { list: list, from: r.from, to: r.to, rules: rules, wm: wm };
+    return { list: list, from: r.from, to: r.to, rules: rules, wm: wm, people: sumPeople };
   }
 
   function viewSuhrn() {
@@ -1848,6 +1958,15 @@
     if (state.tags.length) {
       html += '<label class="field"><span>' + esc(S("web_tag", "Značka")) + '</span><select id="pd-sum-tag"><option value="">' + esc(S("web_all_shifts", "Všetky")) + "</option>" +
         state.tags.map(function (t) { return '<option value="' + esc(t.id) + '"' + (String(ui.tagFilterSum) === String(t.id) ? " selected" : "") + ">" + esc(t.name) + "</option>"; }).join("") + "</select></label>";
+    }
+    // Filter podľa osoby — osoby prítomné v období (podľa názvu).
+    var pbSum = personsById();
+    var sumPeopleList = Object.keys(d.people || {}).map(function (k) { return pbSum[k]; })
+      .filter(Boolean)
+      .sort(function (a, b) { return String(a.name).localeCompare(String(b.name), undefined, { sensitivity: "base" }); });
+    if (sumPeopleList.length) {
+      html += '<label class="field"><span>' + esc(S("people", "Osoby")) + '</span><select id="pd-sum-person"><option value="">' + esc(S("person_all", "Všetky osoby")) + "</option>" +
+        sumPeopleList.map(function (p) { return '<option value="' + esc(p.id) + '"' + (String(ui.personFilterSum) === String(p.id) ? " selected" : "") + ">" + esc(p.name) + "</option>"; }).join("") + "</select></label>";
     }
     if (!d.list.length) html += '<p class="hint">' + esc(S("web_range_empty", S("empty_range", ""))) + "</p>";
     else {
@@ -1879,6 +1998,29 @@
           }).join("");
         }
       }
+      // Person súhrn (port WorkTimeCalc.summarizeByPerson): každá osoba na
+      // smene dostane plný čas; rozpad podľa značiek/zamestnávateľov je
+      // zbaliteľný (<details>). Osoby bez smeny v období sa nevypisujú.
+      var byPerson = PDCalc.summarizeByPerson(enr, d.rules, lunchWindow(), d.wm);
+      if (byPerson.length) {
+        html += "<h3>" + esc(S("people_summary_title", "Osoby")) + "</h3>";
+        html += '<p class="hint">' + esc(S("people_summary_hint", "")) + "</p>";
+        var tbMap = tagsById(), empMapAll = employersById();
+        html += byPerson.map(function (x) {
+          var tagRows = Object.keys(x.byTag).map(function (tid) {
+            var t = tbMap[tid];
+            if (!t) return "";
+            return '<div class="kv"><span><span class="dot" style="background:' + esc(t.color || "#1565C0") + '"></span> ' + esc(t.name) + "</span><b>" + esc(fmtDur(x.byTag[tid], tf)) + "</b></div>";
+          }).join("");
+          var empRows = Object.keys(x.byEmployer).map(function (eid) {
+            var e = empMapAll[eid];
+            return '<div class="kv"><span>' + esc(e ? e.name : S("web_local_none", "žiadny")) + "</span><b>" + esc(fmtDur(x.byEmployer[eid], tf)) + "</b></div>";
+          }).join("");
+          return '<div class="kv"><span>' + esc(x.name) + " · " + x.shiftCount + "× " + esc(S("web_stat_shifts", "Zmeny")) + "</span><b>" + esc(fmtDur(x.netMinutes, tf)) + "</b></div>" +
+            (tagRows ? '<details class="sumrow"><summary>' + esc(S("person_hours_by_tag", "Podľa značiek")) + "</summary>" + tagRows + "</details>" : "") +
+            (empRows ? '<details class="sumrow"><summary>' + esc(S("person_hours_by_employer", "Podľa zamestnávateľov")) + "</summary>" + empRows + "</details>" : "");
+        }).join("");
+      }
       // Odhad zárobku.
       if (state.settings.earningsEnabled) {
         var earn = PDCalc.earningsTotals(enr, d.rules, lunchWindow(), employersById(), earningsOpts(), d.wm);
@@ -1903,7 +2045,7 @@
       html += '<div class="tablewrap"><table class="rep"><tr><th>' + esc(S("date", "Dátum")) + "</th><th>" + esc(S("web_time", "Čas")) + "</th><th>" + esc(S("web_worked", "")) + "</th><th>" + esc(S("notes", "")) + "</th></tr>";
       var shown = enr.slice(0, ui.sumLimit);
       html += shown.map(function (sh) {
-        var net = PDCalc.netDuration(sh.startMs, sh.endMs, d.rules.get(sh.employerId || 0), sh.breakMinutes,
+        var net = PDCalc.netDuration(sh.startMs, sh.endMs, PDCalc.lunchRuleFor(d.rules, sh.employerId || 0, sh.lunchMode || 0), sh.breakMinutes,
           sh.segments.map(function (sg) { return { startMs: sg.startMs, endMs: sg.endMs }; }), !!d.wm[sh.employerId || 0]);
         var dd = new Date(sh.startMs);
         return "<tr><td>" + esc(dd.getDate() + ". " + (dd.getMonth() + 1) + ".") + "</td><td>" + esc(hhmm(sh.startMs)) + "–" + esc(hhmm(sh.endMs)) + "</td><td>" + esc(fmtDur(net, tf)) + "</td><td>" + esc((sh.notes || "").slice(0, 80)) + "</td></tr>";
@@ -2318,6 +2460,8 @@
     if (se) se.addEventListener("change", function () { ui.empFilterSum = se.value; ui.sumLimit = 30; render(); });
     var st = $("pd-sum-tag");
     if (st) st.addEventListener("change", function () { ui.tagFilterSum = st.value; ui.sumLimit = 30; render(); });
+    var sp = $("pd-sum-person");
+    if (sp) sp.addEventListener("change", function () { ui.personFilterSum = sp.value; ui.sumLimit = 30; render(); });
     $("pd-exp-csv").addEventListener("click", exportCsv);
     $("pd-exp-txt").addEventListener("click", exportTxt);
     $("pd-exp-json").addEventListener("click", exportJson);
@@ -2643,6 +2787,9 @@
         if (!window.confirm(F("web_delete_person_confirm", [p ? p.name : ""], ""))) return;
         state.persons = state.persons.filter(function (x) { return String(x.id) !== String(id); });
         state.shifts.forEach(function (s) { s.personIds = (s.personIds || []).filter(function (x) { return String(x) !== String(id); }); });
+        // Aktívny filter podľa zmazanej osoby by inak schoval všetky zmeny.
+        if (String(ui.personFilter) === String(id)) ui.personFilter = "";
+        if (String(ui.personFilterSum) === String(id)) ui.personFilterSum = "";
         saveState().then(render);
       });
     });
@@ -2673,7 +2820,7 @@
       [["system", S("theme_system", "Systém")], ["light", S("theme_light", "Svetlá")], ["dark", S("theme_dark", "Tmavá")], ["amoled", S("theme_amoled", "AMOLED")]].map(function (x) {
         return '<button class="chip' + (st.theme === x[0] ? " on" : "") + '" data-theme="' + x[0] + '" type="button">' + esc(x[1]) + "</button>";
       }).join("") + "</div>" +
-      '<label class="field"><span>' + esc(S("accent_section", "Farba aplikácie")) + '</span><input type="color" id="pd-accent" value="' + esc(st.accent || "#1565C0") + '"></label>' +
+      '<div class="field"><span>' + esc(S("accent_section", "Farba aplikácie")) + "</span>" + accentPickerHtml("pd-accent") + "</div>" +
       '<label class="field"><span>' + esc(S("web_time_format_label", "Zobrazovanie rozsahu času")) + '</span><select id="pd-tf"><option value="decimal"' + (st.timeFormat !== "hours_minutes" ? " selected" : "") + ">" + esc(S("web_time_format_decimal", "Desiatkovo")) + '</option><option value="hours_minutes"' + (st.timeFormat === "hours_minutes" ? " selected" : "") + ">" + esc(S("web_time_format_hhmm", "Hodiny:minúty")) + "</option></select></label>" + setClose();
     h += setOpen(S("web_shifts_card_title", "Zmeny")) +
       '<div class="grid2"><label class="field"><span>' + esc(S("web_month_start_label", "Začiatok mesiaca")) + '</span><input type="number" min="1" max="28" id="pd-monthstart" value="' + esc(st.monthStartDay || 1) + '"></label>' +
@@ -2912,8 +3059,7 @@
         applyTheme(); saveState().then(render);
       });
     });
-    var acc = $("pd-accent");
-    if (acc) acc.addEventListener("change", function () { collectGeneralSilent(); collectEarnSilent(); state.settings.accent = acc.value; applyTheme(); saveState(); });
+    bindAccentPicker($("pd-app"), "pd-accent", function () { saveState(); });
     var tf = $("pd-tf");
     if (tf) tf.addEventListener("change", function () {
       // Zobrazovací formát mení len zobrazenie — CSV/PDF majú svoje voľby
@@ -3200,7 +3346,7 @@
         return '<button class="chip' + (st.theme === x[0] ? " on" : "") + '" data-wz-theme="' + x[0] + '" type="button">' + esc(S(x[1], x[2])) + "</button>";
       }).join("");
       return '<div class="chips">' + chips + "</div>" +
-        '<label class="field"><span>' + esc(S("accent_section", "Farba aplikácie")) + '</span><input type="color" id="pd-wz-accent" value="' + esc(st.accent || "#1565C0") + '"></label>' +
+        '<div class="field"><span>' + esc(S("accent_section", "Farba aplikácie")) + "</span>" + accentPickerHtml("pd-wz-accent") + "</div>" +
         '<label class="field"><span>' + esc(S("web_time_format_label", "Zobrazovanie rozsahu času")) + '</span><select id="pd-wz-tf"><option value="decimal"' + (st.timeFormat !== "hours_minutes" ? " selected" : "") + ">" + esc(S("web_time_format_decimal", "Desiatkovo")) + '</option><option value="hours_minutes"' + (st.timeFormat === "hours_minutes" ? " selected" : "") + ">" + esc(S("web_time_format_hhmm", "Hodiny:minúty")) + "</option></select></label>";
     }
     if (wizard.step === 1) {
@@ -3246,8 +3392,7 @@
           w.querySelectorAll("[data-wz-theme]").forEach(function (x) { x.classList.toggle("on", x === b); });
         });
       });
-      var acc = w.querySelector("#pd-wz-accent");
-      if (acc) acc.addEventListener("change", function () { state.settings.accent = acc.value; applyTheme(); });
+      bindAccentPicker(w, "pd-wz-accent", null);
     } else if (wizard.step === 1) {
       var more = w.querySelector("#pd-wz-earn-more");
       if (more) more.addEventListener("click", function () {

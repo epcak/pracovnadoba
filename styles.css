@@ -1,72 +1,123 @@
-/* Pracovná doba — GitHub Pages PWA (statická, bez servera). */
+/* Pracovná doba — GitHub Pages PWA (statická, bez servera).
+ * Material You (Material Design 3): farebné tokeny --md-* postaví theme.js
+ * z motívu (system/light/dark/amoled) + akcentu. Hodnoty nižšie sú len
+ * pred-paint fallback (modrý preset, svetlý režim) — rovnaké ako Android.
+ */
 :root{
   color-scheme:light dark;
-  --primary:#1565C0;--on-primary:#fff;--bg:#f3f6fa;--card:#fff;--fg:#141a22;
-  --muted:#5a6473;--line:#e3e8ef;--danger:#c62828;--ok:#2E7D32;
-  --radius:14px;--shadow:0 1px 2px rgba(16,24,40,.05),0 2px 8px rgba(16,24,40,.05);
-  --primary-soft:color-mix(in srgb,var(--primary) 12%,transparent);
+  --md-primary:#1565C0;--md-on-primary:#FFFFFF;
+  --md-primary-container:#D7E3FF;--md-on-primary-container:#0A3B6B;
+  --md-secondary:#545F71;--md-on-secondary:#FFFFFF;
+  --md-secondary-container:#DBE2F9;--md-on-secondary-container:#131C2B;
+  --md-surface:#F6F9FF;--md-surface-dim:#D7DAE2;
+  --md-surface-container-lowest:#FFFFFF;--md-surface-container-low:#F0F3FA;
+  --md-surface-container:#EAEDF4;--md-surface-container-high:#E4E8EF;
+  --md-surface-container-highest:#DEE2E9;
+  --md-on-surface:#191C20;--md-on-surface-variant:#44474E;
+  --md-outline:#73777F;--md-outline-variant:#C3C7D0;
+  --md-inverse-surface:#2E3136;--md-inverse-on-surface:#F0F0F7;
+  --md-error:#BA1A1A;--md-on-error:#FFFFFF;
+  --md-error-container:#FFDAD6;--md-on-error-container:#410002;
+  /* Skrátené aliasy pre čitateľnosť komponentov. */
+  --bg:var(--md-surface);--card:var(--md-surface-container-low);
+  --fg:var(--md-on-surface);--muted:var(--md-on-surface-variant);
+  --line:var(--md-outline-variant);--primary:var(--md-primary);
+  --on-primary:var(--md-on-primary);--danger:var(--md-error);
+  --scrim:rgba(0,0,0,.45);
+  --radius:16px;--radius-s:12px;
+  --shadow-1:0 1px 2px rgba(0,0,0,.10),0 1px 3px 1px rgba(0,0,0,.06);
+  --shadow-3:0 4px 8px 3px rgba(0,0,0,.08),0 1px 3px rgba(0,0,0,.10);
 }
-@media (prefers-color-scheme:dark){
-  :root{--bg:#0d1826;--card:#16212f;--fg:#e9eef6;--muted:#a3b0c2;--line:#2a3849;
-    --shadow:0 1px 2px rgba(0,0,0,.35),0 3px 12px rgba(0,0,0,.25)}
-}
-:root[data-theme="light"]{color-scheme:light;--bg:#f3f6fa;--card:#fff;--fg:#141a22;--muted:#5a6473;--line:#e3e8ef;--shadow:0 1px 2px rgba(16,24,40,.05),0 2px 8px rgba(16,24,40,.05)}
-:root[data-theme="dark"]{color-scheme:dark;--bg:#0d1826;--card:#16212f;--fg:#e9eef6;--muted:#a3b0c2;--line:#2a3849;--shadow:0 1px 2px rgba(0,0,0,.35),0 3px 12px rgba(0,0,0,.25)}
-:root[data-theme="amoled"]{color-scheme:dark;--bg:#000;--card:#0b0b0b;--fg:#e9eef6;--muted:#98a2b0;--line:#1e1e1e;
-  --shadow:0 1px 2px rgba(0,0,0,.6);--primary-soft:color-mix(in srgb,var(--primary) 16%,transparent)}
 *{box-sizing:border-box}
-body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg);
+body{margin:0;font-family:Roboto,system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg);
   padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+::selection{background:var(--md-primary-container);color:var(--md-on-primary-container)}
 #pd-app{max-width:860px;margin:0 auto;padding:12px 14px 80px}
 .boot{color:var(--muted);text-align:center;margin-top:20vh}
 a{color:var(--primary)}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+
+/* Hlavička */
 .pd-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 4px 6px;flex-wrap:wrap}
-.pd-head .brand{display:flex;align-items:center;gap:10px}
-.pd-head img{width:34px;height:34px;border-radius:8px}
-.pd-head .bt{font-weight:700}
+.pd-head .brand{display:flex;align-items:center;gap:12px}
+.pd-head img{width:38px;height:38px;border-radius:12px}
+.pd-head .bt{font-weight:600;font-size:1.05rem}
 .pd-head .bs{color:var(--muted);font-size:.82rem}
-.tabs{display:flex;gap:6px;flex-wrap:wrap;padding:8px 0;position:sticky;top:env(safe-area-inset-top);background:var(--bg);z-index:5}
-.tabs a{padding:8px 12px;border-radius:999px;border:1px solid var(--line);text-decoration:none;color:var(--fg);font-size:.88rem;background:var(--card);transition:border-color .15s,background .15s}
-.tabs a.active{border-color:var(--primary);background:var(--primary-soft);color:var(--primary);font-weight:600}
-.tabs a:focus-visible,.bottomnav a:focus-visible,.chip:focus-within,.chip:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px;margin:10px 0;
-  box-shadow:var(--shadow);animation:pd-in .22s ease}
-.card.subtle{border-style:dashed;box-shadow:none}
+
+/* Navigačné pilulky (desktop/tablet) — M3 assist-chip look; aktívna
+ * secondary-container bez okraja. */
+.tabs{display:flex;gap:8px;flex-wrap:wrap;padding:10px 0 6px;position:sticky;top:env(safe-area-inset-top);
+  background:var(--bg);z-index:5}
+.tabs a{padding:8px 14px;border-radius:999px;border:1px solid var(--line);text-decoration:none;color:var(--fg);
+  font-size:.88rem;background:transparent;font-weight:500;
+  transition:background .15s,border-color .15s,color .15s}
+.tabs a:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}
+.tabs a.active{border-color:transparent;background:var(--md-secondary-container);color:var(--md-on-secondary-container);font-weight:600}
+.tabs a:focus-visible{outline-offset:0}
+
+/* Karty — M3 elevated card: surface-container-low, bez okraja, jemný stín. */
+.card{background:var(--card);border-radius:var(--radius);padding:16px;margin:10px 0;
+  box-shadow:var(--shadow-1);animation:pd-in .22s ease}
+.card.subtle{background:var(--md-surface-container-lowest);border:1px dashed var(--line);box-shadow:none}
 @keyframes pd-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
-.card h2{margin:0 0 10px;font-size:1.05rem}
-.card h3{margin:14px 0 6px;font-size:.95rem}
+.card h2{margin:0 0 10px;font-size:1.05rem;font-weight:600}
+.card h3{margin:14px 0 6px;font-size:.95rem;font-weight:600}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
 .row.end{justify-content:flex-end}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 @media(max-width:560px){.grid2{grid-template-columns:1fr}}
+
+/* Polia — M3 outlined text field: transparentné, rám outline-variant,
+ * focus 2px primary (border + box-shadow, bez posunu layoutu). */
 .field{display:flex;flex-direction:column;gap:4px;margin-top:8px}
-.field>span{font-size:.82rem;color:var(--muted)}
-input,select,textarea{font:inherit;padding:9px 10px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--fg);width:100%;
+.field>span{font-size:.8rem;color:var(--muted);font-weight:500}
+input,select,textarea{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid var(--line);
+  background:transparent;color:var(--fg);width:100%;
   accent-color:var(--primary);transition:border-color .15s,box-shadow .15s}
-input:focus,select:focus,textarea:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)}
 textarea{resize:vertical}
+input[type="checkbox"],input[type="radio"]{width:auto}
+input[type="color"]{padding:2px 4px;height:40px;width:auto;border-radius:10px;cursor:pointer}
 .hint{color:var(--muted);font-size:.85rem;line-height:1.45}
 .subhead{margin:12px 0 6px;font-weight:600;font-size:.9rem}
 .check{display:flex;align-items:flex-start;gap:8px;margin:8px 0;font-size:.92rem}
 .check input{width:auto;margin-top:3px}
-.btn{display:inline-block;border:1px solid transparent;background:var(--primary);color:var(--on-primary);padding:9px 14px;border-radius:10px;font:inherit;cursor:pointer;text-decoration:none;
-  transition:filter .15s,transform .08s,background .15s}
-.btn:hover{filter:brightness(1.08)}
-.btn:active{transform:translateY(1px)}
+
+/* Tlačidlá — M3 shapes (plne okrúhle), state layer cez color-mix. */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid transparent;
+  background:var(--primary);color:var(--on-primary);padding:0 22px;height:40px;border-radius:999px;font:inherit;
+  font-size:.9rem;font-weight:600;cursor:pointer;text-decoration:none;
+  transition:background .15s,box-shadow .15s,transform .08s}
+.btn:hover{background:color-mix(in srgb,var(--on-primary) 8%,var(--primary))}
+.btn:active{transform:translateY(1px);box-shadow:none}
 .btn:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
-.btn.outline{background:transparent;color:var(--primary);border-color:var(--primary)}
-.btn.text{background:transparent;color:var(--primary);border-color:transparent}
-.btn.danger{background:var(--danger);color:#fff;border-color:transparent}
-.btn.small{padding:6px 10px;font-size:.85rem}
-.btn:disabled{opacity:.5;cursor:default}
-.chips{display:flex;flex-wrap:wrap;gap:6px}
-.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:5px 10px;font-size:.85rem;cursor:pointer;background:var(--card);color:var(--fg);text-decoration:none;transition:border-color .15s,background .15s}
-.chip input{width:auto}
-.chip.on{border-color:var(--primary);background:var(--primary-soft);color:var(--primary);font-weight:500}
-.dot{width:10px;height:10px;border-radius:50%;display:inline-block;border:1px solid rgba(127,140,155,.45);flex-shrink:0}
-fieldset.loc{border:1px solid var(--line);border-radius:10px;margin-top:10px;padding:10px}
+.btn.outline{background:transparent;color:var(--primary);border-color:var(--md-outline)}
+.btn.outline:hover{background:color-mix(in srgb,var(--primary) 10%,transparent);color:var(--primary)}
+.btn.text{background:transparent;color:var(--primary);border-color:transparent;padding:0 14px}
+.btn.text:hover{background:color-mix(in srgb,var(--primary) 10%,transparent)}
+.btn.danger{background:var(--danger);color:var(--md-on-error)}
+.btn.danger:hover{background:color-mix(in srgb,var(--md-on-error) 8%,var(--danger))}
+.btn.small{height:34px;padding:0 16px;font-size:.84rem}
+.btn:disabled{opacity:.45;cursor:default}
+
+/* Čipy — M3: 8px rohy, outline rám; vybraný secondary-container. */
+.chips{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:8px;padding:6px 12px;
+  font-size:.85rem;cursor:pointer;background:transparent;color:var(--fg);text-decoration:none;font-weight:500;
+  transition:border-color .15s,background .15s,color .15s}
+.chip:hover{background:color-mix(in srgb,var(--fg) 6%,transparent)}
+.chip input{width:auto;margin:0 -2px}
+.chip.on{border-color:transparent;background:var(--md-secondary-container);color:var(--md-on-secondary-container);font-weight:600}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block;border:1px solid color-mix(in srgb,var(--fg) 25%,transparent);flex-shrink:0}
+/* Výber farby aplikácie — okrúhle vzorky ako Android ColorSelector;
+ * vlastná farba je type=color v rovnakom rade. */
+.accentrow .preset{width:30px;height:30px}
+.accentrow input[type="color"]{width:30px;height:30px;border-radius:50%;padding:2px;border:2px dashed var(--line)}
+fieldset.loc{border:1px solid var(--line);border-radius:var(--radius-s);margin-top:10px;padding:10px}
 fieldset.loc legend{padding:0 6px;font-weight:600;font-size:.88rem}
 .loc-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+
+/* Zoznam zmien */
 .shift{display:flex;justify-content:space-between;gap:10px;border-top:1px solid var(--line);padding:10px 0}
 .shift:first-of-type{border-top:none}
 .shift-date{font-weight:600}
@@ -74,41 +125,51 @@ fieldset.loc legend{padding:0 6px;font-weight:600;font-size:.88rem}
 .shift-dur b{color:var(--fg)}
 .shift-note{margin-top:4px;font-size:.9rem;white-space:pre-wrap}
 .shift-tags{margin-top:4px;display:flex;flex-wrap:wrap;gap:4px}
-.tag{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:.75rem}
+.tag{background:var(--md-surface-container-high);border-radius:8px;padding:2px 8px;font-size:.75rem}
 .shift-actions{display:flex;flex-direction:column;gap:4px;flex-shrink:0}
-.seg{border:1px solid var(--line);border-radius:10px;padding:10px;margin:8px 0;background:var(--bg)}
+.seg{border-radius:var(--radius-s);padding:10px;margin:8px 0;background:var(--md-surface-container)}
 .seg-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
+
+/* Tabuľky a súhrny */
 table.rep{width:100%;border-collapse:collapse;font-size:.88rem;margin-top:8px}
-table.rep th,table.rep td{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left;vertical-align:top}
+table.rep th,table.rep td{border-bottom:1px solid var(--line);padding:7px 4px;text-align:left;vertical-align:top}
 table.rep th{color:var(--muted);font-weight:600;font-size:.78rem}
 .sumgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;text-align:center}
-.sumgrid>div{background:var(--bg);border-radius:12px;padding:10px 4px}
+.sumgrid>div{background:var(--md-surface-container);border-radius:var(--radius-s);padding:10px 4px}
 .sumgrid>div b{font-size:1.12rem}
 @media(max-width:520px){.sumgrid{grid-template-columns:repeat(2,1fr)}}
-.kv{display:flex;justify-content:space-between;gap:10px;padding:4px 0;border-bottom:1px dashed var(--line);font-size:.9rem}
+.kv{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px dashed var(--line);font-size:.9rem}
 .kv:last-child{border-bottom:none}
+
+/* Zámok PIN */
 .pd-lock{max-width:360px;margin:15vh auto;text-align:center}
 .pd-lock input{margin:10px 0;text-align:center;letter-spacing:.2em}
 .pd-lock-msg{color:var(--danger);min-height:1.2em;font-size:.9rem}
+
+/* Snackbar — M3: inverse-surface / inverse-on-surface (tie staré ~3:1
+ * problémy primary na povrchu rieši práve invertovaná rola). */
 .pd-toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(20px);
-  background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:10px;opacity:0;transition:.25s;z-index:9999;max-width:90vw;pointer-events:none}
+  background:var(--md-inverse-surface);color:var(--md-inverse-on-surface);padding:10px 16px;border-radius:8px;
+  opacity:0;transition:.25s;z-index:9999;max-width:90vw;pointer-events:none;box-shadow:var(--shadow-3)}
 .pd-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .pd-toast.undo{display:flex;gap:14px;align-items:center;pointer-events:auto}
-/* Toast je invertovaný (fg na bg) — primárna farba by v svetlom motíve
-   dávala ~3:1, takže tlačidlo necháme v farbe textu toastu. */
-.pd-toast.undo button{background:none;border:none;color:inherit;font:inherit;font-weight:600;cursor:pointer;padding:0;text-decoration:underline}
-.pd-update-banner{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));background:var(--card);color:var(--fg);
-  border:1px solid var(--primary);border-radius:12px;padding:10px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;z-index:10000;box-shadow:0 6px 24px rgba(0,0,0,.2)}
+.pd-toast.undo button{background:none;border:none;color:var(--md-primary-container);font:inherit;font-weight:600;cursor:pointer;padding:0;text-transform:uppercase;letter-spacing:.04em}
+.pd-update-banner{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));background:var(--md-surface-container-high);color:var(--fg);
+  border-radius:var(--radius);padding:10px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;z-index:10000;box-shadow:var(--shadow-3)}
 /* Na mobilnom displeji banner nad spodnou navigáciou (inak ju prekrie). */
 @media (max-width:720px){
   .pd-update-banner{bottom:calc(86px + env(safe-area-inset-bottom))}
 }
-html.pd-offline::before{content:"Offline";position:fixed;top:env(safe-area-inset-top);left:0;right:0;background:#b26a00;color:#fff;text-align:center;font-size:.75rem;padding:2px;z-index:10001}
+/* Offline štítok — M3 error-container. */
+html.pd-offline::before{content:"Offline";position:fixed;top:env(safe-area-inset-top);left:0;right:0;
+  background:var(--md-error-container);color:var(--md-on-error-container);text-align:center;font-size:.75rem;font-weight:600;padding:3px;z-index:10001}
 .monthnav{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap}
 .monthnav b{font-size:1.05rem}
+.monthnav .btn.text{width:40px;height:40px;padding:0;border-radius:50%;font-size:1.2rem}
+/* Výber farby (zamestnávateľ/značka) — okrúhle vzorky. */
 .preset{display:inline-block;width:26px;height:26px;border-radius:50%;border:2px solid transparent;cursor:pointer;margin:2px;padding:0}
+.preset.sel{border-color:var(--md-on-surface);box-shadow:0 0 0 2px var(--md-surface-container-low) inset}
 .preset:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
-.preset.sel{border-color:var(--fg)}
 /* Odstraňovacie × v chipoch (kruhové tlačidlá by inak niesli UA štýl). */
 .pd-rem-del{background:none;border:none;color:inherit;font:inherit;font-weight:700;cursor:pointer;padding:0 0 0 2px;line-height:1}
 /* Tabuľka súhrnu na úzkom displeji: roluje v rámci karty, neroztiahne stránku. */
@@ -117,29 +178,36 @@ html.pd-offline::before{content:"Offline";position:fixed;top:env(safe-area-inset
 /* Zbaliteľné kategórie nastavení (<details>, predvolene zbalené). */
 details.card.set{padding:0}
 details.card.set>summary{list-style:none;display:flex;align-items:center;justify-content:space-between;gap:10px;
-  padding:14px;cursor:pointer;font-weight:600;font-size:1.05rem;user-select:none}
+  padding:16px;cursor:pointer;font-weight:600;font-size:1.02rem;user-select:none}
 details.card.set>summary::-webkit-details-marker{display:none}
 details.card.set>summary:focus-visible{outline:2px solid var(--primary);outline-offset:-2px;border-radius:var(--radius)}
 details.card.set>summary .chev{width:10px;height:10px;flex-shrink:0;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);
   transform:rotate(45deg);transition:transform .15s;margin-right:4px}
 details.card.set[open]>summary .chev{transform:rotate(225deg)}
 details.card.set[open]>summary{border-bottom:1px solid var(--line)}
-details.card.set>.setbody{padding:0 14px 14px}
+details.card.set>.setbody{padding:0 16px 16px}
 /* Rozbalená: medzera pod čiarou pod nadpisom (zabalenej chýba). */
 details.card.set[open]>.setbody{padding-top:10px}
 details.card.set>.setbody h3:first-child{margin-top:8px}
 
-/* Ciferníkový výber času (Material TimePicker štýl). */
-.pd-timepick-wrap{position:fixed;inset:0;background:rgba(10,14,20,.55);z-index:10020;display:flex;align-items:center;justify-content:center;padding:16px}
-.pd-timepick{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);
-  width:min(340px,92vw);padding:16px}
-.pd-timepick h3{margin:0 0 8px;font-size:1rem}
+/* Súhrn osôb: zbaliteľný rozpad podľa značiek/zamestnávateľov (ľahká
+ * inline varianta, bez karty). */
+details.sumrow{margin:2px 0 4px 12px}
+details.sumrow>summary{cursor:pointer;color:var(--muted);font-size:.9em;user-select:none}
+details.sumrow>summary:hover{color:var(--on-surface)}
+
+/* Ciferníkový výber času (Material TimePicker štýl) — M3 dialog: 28px
+ * rohy, surface-container-high, bez okraja. */
+.pd-timepick-wrap{position:fixed;inset:0;background:var(--scrim);z-index:10020;display:flex;align-items:center;justify-content:center;padding:16px}
+.pd-timepick{background:var(--md-surface-container-high);color:var(--fg);border-radius:28px;box-shadow:var(--shadow-3);
+  width:min(340px,92vw);padding:24px}
+.pd-timepick h3{margin:0 0 8px;font-size:1rem;font-weight:600}
 .pd-timeval{text-align:center;font-size:2rem;font-variant-numeric:tabular-nums;margin:2px 0 8px;display:flex;align-items:center;justify-content:center;gap:2px}
 .pd-timeval .sel{color:var(--primary);font-weight:700}
 .pd-timeval input{width:64px;text-align:center;font-size:2rem;padding:2px 0;border:none;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--fg);font-variant-numeric:tabular-nums;font-weight:700}
-.pd-timeval input:focus{outline:none;border-bottom-color:var(--primary)}
+.pd-timeval input:focus{outline:none;border-bottom-color:var(--primary);box-shadow:none}
 .pd-dial{width:min(280px,80vw);display:block;margin:0 auto;touch-action:none;user-select:none}
-.pd-dial-face{fill:var(--bg);stroke:var(--line)}
+.pd-dial-face{fill:var(--md-surface-container-highest);stroke:var(--md-outline-variant)}
 .pd-dial-num{fill:var(--fg);font-size:13px;font-weight:500}
 .pd-dial-num.cur{fill:var(--primary);font-weight:700}
 .pd-dial-tick{stroke:var(--muted);stroke-width:1.4}
@@ -149,21 +217,23 @@ details.card.set>.setbody h3:first-child{margin-top:8px}
 .pd-dial-dot{fill:var(--primary)}
 
 /* Pripomienka zálohy — priehľadné okno cez obrazovku. */
-.pd-backup-overlay{position:fixed;inset:0;background:rgba(10,14,20,.55);z-index:10030;display:flex;align-items:center;justify-content:center;padding:16px}
-.pd-backup-card{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);
-  width:min(360px,92vw);padding:16px}
-.pd-backup-card h3{margin:0 0 6px;font-size:1.05rem}
+.pd-backup-overlay{position:fixed;inset:0;background:var(--scrim);z-index:10030;display:flex;align-items:center;justify-content:center;padding:16px}
+.pd-backup-card{background:var(--md-surface-container-high);color:var(--fg);border-radius:28px;box-shadow:var(--shadow-3);
+  width:min(360px,92vw);padding:24px}
+.pd-backup-card h3{margin:0 0 6px;font-size:1.05rem;font-weight:600}
 
 /* Novinky po aktualizácii — rovnaký vzhľad karty, nad pripomienkou zálohy. */
-.pd-news-overlay{position:fixed;inset:0;background:rgba(10,14,20,.55);z-index:10032;display:flex;align-items:center;justify-content:center;padding:16px}
+.pd-news-overlay{position:fixed;inset:0;background:var(--scrim);z-index:10032;display:flex;align-items:center;justify-content:center;padding:16px}
+.pd-news-card{background:var(--md-surface-container-high);color:var(--fg);border-radius:28px;box-shadow:var(--shadow-3);
+  width:min(360px,92vw);padding:24px}
 .pd-news-card h4{margin:10px 0 4px;font-size:.9rem;color:var(--primary)}
 .pd-news-card ul{margin:0 0 8px;padding-left:18px;font-size:.92rem;line-height:1.5}
 
 /* Úvodný sprievodca — 5 krokov, predvolene cez celú obrazovku. */
-.pd-wizard-overlay{position:fixed;inset:0;background:rgba(10,14,20,.6);z-index:10035;display:flex;align-items:center;justify-content:center;padding:16px}
-.pd-wizard-card{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);
-  width:min(420px,94vw);padding:16px 18px}
-.pd-wizard-card h3{margin:0;font-size:1.05rem}
+.pd-wizard-overlay{position:fixed;inset:0;background:var(--scrim);z-index:10035;display:flex;align-items:center;justify-content:center;padding:16px}
+.pd-wizard-card{background:var(--md-surface-container-high);color:var(--fg);border-radius:28px;box-shadow:var(--shadow-3);
+  width:min(420px,94vw);padding:24px}
+.pd-wizard-card h3{margin:0;font-size:1.05rem;font-weight:600}
 .pd-wizard-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .pd-wizard-dots{display:flex;gap:6px;margin:12px 0 4px}
 .pd-wizard-dots span{width:8px;height:8px;border-radius:50%;background:var(--line)}
@@ -182,20 +252,22 @@ footer.appfoot{color:var(--muted);font-size:.8rem;text-align:center;margin:26px 
 .chart text{font-size:9px;fill:var(--muted)}
 .pd-ongoing-elapsed{font-variant-numeric:tabular-nums;font-weight:600;color:var(--fg)}
 
-/* Spodná navigácia — len na úzkom displeji, chipy sa schovajú. */
+/* Spodná navigácia — M3 navigation bar: surface-container, aktívna ikona
+ * v pilule secondary-container (M3 expressive), len na úzkom displeji. */
 .bottomnav{display:none}
 @media (max-width:720px){
   .tabs{display:none}
   .bottomnav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:60;
-    background:var(--card);border-top:1px solid var(--line);
-    padding:6px 4px calc(6px + env(safe-area-inset-bottom));gap:2px}
-  .bottomnav a{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;
-    padding:6px 2px;border-radius:10px;text-decoration:none;color:var(--muted);font-size:.66rem;text-align:center;min-width:0}
+    background:var(--md-surface-container);
+    padding:8px 4px calc(8px + env(safe-area-inset-bottom));gap:2px}
+  .bottomnav a{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;
+    padding:2px 2px 4px;border-radius:12px;text-decoration:none;color:var(--muted);font-size:.66rem;font-weight:500;text-align:center;min-width:0}
   .bottomnav a span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .bottomnav a svg{width:22px;height:22px;flex-shrink:0}
-  .bottomnav a.active{color:var(--primary);background:var(--primary-soft)}
-  #pd-app{padding:12px 12px calc(84px + env(safe-area-inset-bottom))}
-  .pd-toast{bottom:calc(86px + env(safe-area-inset-bottom))}
+  .bottomnav a svg{width:22px;height:22px;flex-shrink:0;padding:5px 15px;border-radius:999px;transition:background .2s}
+  .bottomnav a.active{color:var(--md-on-secondary-container)}
+  .bottomnav a.active svg{background:var(--md-secondary-container)}
+  #pd-app{padding:12px 12px calc(88px + env(safe-area-inset-bottom))}
+  .pd-toast{bottom:calc(92px + env(safe-area-inset-bottom))}
 }
 @media (prefers-reduced-motion:reduce){
   .card{animation:none}

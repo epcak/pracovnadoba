@@ -79,7 +79,7 @@ for lang in cs de es fr hr hu it nl pl pt ro sl uk; do
   check "i18n reminder $lang" "i18n/$lang.json" '"reminder_notification_title"'
 done
 if [ -f pwa/.nojekyll ]; then echo "PASS nojekyll"; else echo "FAIL nojekyll"; fail=1; fi
-for f in calc.js store.js i18n.js pwa.js app.js sw.js; do
+for f in calc.js store.js i18n.js theme.js pwa.js app.js sw.js; do
   if node --check "pwa/$f"; then echo "PASS node $f"; else echo "FAIL node $f"; fail=1; fi
 done
 # Každý súbor z PRECACHE musí existovať, inak offline režim tíško chýba.

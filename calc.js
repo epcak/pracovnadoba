@@ -122,12 +122,23 @@ var PDCalc = (function () {
       get: function (eid) { return byEmployer[eid] || fb; } };
   }
 
+  // Manuálna voľba obedu na zmene (lunchMode): 0 = auto (rozhodne pravidlo
+  // zamestnávateľa/aplikácie), 1 = obed bol (30 min sa vždy odpočíta a
+  // započíta, aj krátkej zmene), 2 = obed nebol (nikdy sa neodpočíta ani
+  // nezapočíta). Prepis pravidla — ekvivalent LunchRules.ruleFor v Kotline.
+  function lunchRuleFor(rules, employerId, lunchMode) {
+    var m = Number(lunchMode) || 0;
+    if (m === 1) return { deduct: true, thresholdMinutes: 0 };
+    if (m === 2) return { deduct: false, thresholdMinutes: Infinity };
+    return rules.get(employerId || 0);
+  }
+
   function summarize(shifts, rules, wallOf) {
     var gross = 0, lunchDed = 0, lunchCount = 0, brk = 0;
     shifts.forEach(function (sh) {
       var wall = wallOf ? !!wallOf[sh.employerId] : false;
       var worked = workDuration({ startMs: sh.startMs, endMs: sh.endMs }, sh.segments, wall);
-      var rule = rules.get(sh.employerId || 0);
+      var rule = lunchRuleFor(rules, sh.employerId, sh.lunchMode);
       gross += worked;
       if (worked > rule.thresholdMinutes) {
         lunchCount++;
@@ -144,7 +155,7 @@ var PDCalc = (function () {
     shifts.forEach(function (s) {
       var wall = wallOf ? !!wallOf[s.employerId] : false;
       var worked = workDuration({ startMs: s.startMs, endMs: s.endMs }, s.segments, wall);
-      var rule = rules.get(s.employerId || 0);
+      var rule = lunchRuleFor(rules, s.employerId, s.lunchMode);
       var deducted = (rule.deduct && worked > rule.thresholdMinutes) ? LUNCH_DEDUCTION_MINUTES : 0;
       var hasLunch = worked > rule.thresholdMinutes;
       var tagged = {}, taggedLunch = {}, taggedBreak = {};
@@ -195,7 +206,7 @@ var PDCalc = (function () {
     shifts.forEach(function (s) {
       var wall = wallOf ? !!wallOf[s.employerId] : false;
       var worked = workDuration({ startMs: s.startMs, endMs: s.endMs }, s.segments, wall);
-      var rule = rules.get(s.employerId || 0);
+      var rule = lunchRuleFor(rules, s.employerId, s.lunchMode);
       var a = acc[s.employerId || 0] || (acc[s.employerId || 0] = { gross: 0, count: 0, lunchDed: 0, lunchN: 0, brk: 0 });
       a.gross += worked; a.count++;
       if (worked > rule.thresholdMinutes) { a.lunchN++; if (rule.deduct) a.lunchDed += LUNCH_DEDUCTION_MINUTES; }
@@ -214,6 +225,59 @@ var PDCalc = (function () {
           if (isFinite(nx) && isFinite(ny)) return nx - ny;
           return String(x.employerId).localeCompare(String(y.employerId));
         })();
+    });
+  }
+
+  // Súhrny podľa osoby prítomnej na smene (port WorkTimeCalc.summarizeByPerson).
+  // Smena bez osôb do žiadneho súhrnu nepatrí; smena s viacerými osobami dáva
+  // každej z nich plný čas (rovnaká sémantika ako značky: každé počítadlo má
+  // kompletnú dobu, práca sa medzi ľudí nerozdeľuje). Rozpad podľa značiek
+  // používa rovnaké pravidlá ako summarizeByTag (úseky, obedové okno,
+  // manuálne hodnoty úsekov), rozpad podľa zamestnávateľov čistý čas po
+  // zamestnávateľoch. Osoby bez smeny v období sa nevypisujú.
+  function summarizeByPerson(shifts, rules, window, wallOf) {
+    // Rozdeľ smeny medzi osoby raz; smena bez osôb sa preskočí.
+    var byPerson = {}, personById = {};
+    shifts.forEach(function (s) {
+      (s.people || []).forEach(function (p) {
+        if (!p) return;
+        personById[p.id] = p;
+        (byPerson[p.id] || (byPerson[p.id] = [])).push(s);
+      });
+    });
+    return Object.keys(byPerson).map(function (pid) {
+      var shiftsOf = byPerson[pid];
+      var gross = 0, lunchDed = 0, lunchCount = 0, brk = 0;
+      var byEmployer = {};
+      shiftsOf.forEach(function (s) {
+        var wall = wallOf ? !!wallOf[s.employerId] : false;
+        var worked = workDuration({ startMs: s.startMs, endMs: s.endMs }, s.segments, wall);
+        var rule = lunchRuleFor(rules, s.employerId, s.lunchMode);
+        var d = (rule.deduct && worked > rule.thresholdMinutes) ? LUNCH_DEDUCTION_MINUTES : 0;
+        var sb = Math.max(0, s.breakMinutes || 0);
+        gross += worked; lunchDed += d; brk += sb;
+        if (worked > rule.thresholdMinutes) lunchCount++;
+        var k = String(s.employerId || 0);
+        var e = byEmployer[k] || (byEmployer[k] = { gross: 0, ded: 0, brk: 0 });
+        e.gross += worked; e.ded += d; e.brk += sb;
+      });
+      var empMap = {};
+      Object.keys(byEmployer).forEach(function (k) {
+        var e = byEmployer[k];
+        var net = Math.max(0, e.gross - e.ded - e.brk);
+        if (net > 0) empMap[k] = net; // zamestnávateľ bez času sa nevypisuje
+      });
+      var tagMap = {};
+      summarizeByTag(shiftsOf, rules, window, false, wallOf).forEach(function (ts) {
+        if (ts.netMinutes > 0) tagMap[ts.tag.id] = ts.netMinutes;
+      });
+      var name = (personById[pid] && personById[pid].name) || "";
+      return { personId: pid, name: name, shiftCount: shiftsOf.length,
+        grossMinutes: gross, lunchDeductedMinutes: lunchDed, lunchBreakCount: lunchCount,
+        breakMinutes: brk, netMinutes: Math.max(0, gross - lunchDed - brk),
+        byTag: tagMap, byEmployer: empMap };
+    }).sort(function (x, y) {
+      return String(x.name).localeCompare(String(y.name), undefined, { sensitivity: "base" });
     });
   }
 
@@ -382,7 +446,7 @@ var PDCalc = (function () {
     // wallOf: mapa employerId -> wall (má prednosť pred opts.wall, ako Kotlin wallTimes)
     var tagR = tagRatesEffective(shift.employerId || 0, employers, opts.tagRates);
     var shiftR = shiftRatesEffective(shift.employerId || 0, employers, opts.shiftRates);
-    var rule = rules.get(shift.employerId || 0);
+    var rule = lunchRuleFor(rules, shift.employerId, shift.lunchMode);
     var wall = wallOf ? !!wallOf[shift.employerId || 0] : !!opts.wall;
     if (!shift.segments || !shift.segments.length) {
       var net = netDuration(shift.startMs, shift.endMs, rule, shift.breakMinutes, [], wall);
@@ -523,8 +587,9 @@ var PDCalc = (function () {
     durationMinutes: durationMinutes, wallDurationMinutes: wallDurationMinutes,
     workDuration: workDuration, lunchDeduction: lunchDeduction, totalBreak: totalBreak, netDuration: netDuration,
     minuteOfDay: minuteOfDay, distribute: distribute, attributeSegmentShares: attributeSegmentShares,
-    lunchRulesOf: lunchRulesOf, lunchThreshold: lunchThreshold,
+    lunchRulesOf: lunchRulesOf, lunchThreshold: lunchThreshold, lunchRuleFor: lunchRuleFor,
     summarize: summarize, summarizeByTag: summarizeByTag, summarizeByEmployer: summarizeByEmployer,
+    summarizeByPerson: summarizeByPerson,
     overlapMinutes: overlapMinutes,
     clampDay: clampDay, ymKey: ymKey, ymAdd: ymAdd, ymOf: ymOf, monthStart: monthStart, monthEnd: monthEnd, monthOf: monthOf,
     pad2: pad2, fmtHhMm: fmtHhMm, fmtHoursMinutes: fmtHoursMinutes, decimalHours: decimalHours,

@@ -9,8 +9,8 @@
   "orientation": "any",
   "lang": "sk",
   "dir": "ltr",
-  "background_color": "#1565C0",
-  "theme_color": "#1565C0",
+  "background_color": "#F6F9FF",
+  "theme_color": "#F6F9FF",
   "categories": ["productivity", "business", "utilities"],
   "prefer_related_applications": false,
   "icons": [
