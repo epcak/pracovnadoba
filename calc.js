@@ -442,8 +442,13 @@ var PDCalc = (function () {
       (night / 60) * base * pct(inputs.nightPct) / 100;
   }
   function earningsOfShift(shift, rules, window, employers, opts, wallOf) {
-    // opts: {globalRate, tagRates, shiftRates, surcharges:{saturdayPct,...}, wall}
+    // opts: {globalRate, tagRates, shiftRates, surcharges:{saturdayPct,...}, wall, selfEmployed}
     // wallOf: mapa employerId -> wall (má prednosť pred opts.wall, ako Kotlin wallTimes)
+    // Režim živnostník/firma: percentuálne príplatky sa nepočítajú — vstup
+    // do surchargeOfInterval dostane nulové %, gross = base (ako na Androide).
+    var surchargeInputs = opts.selfEmployed
+      ? { saturdayPct: 0, sundayPct: 0, nightPct: 0, surchargeBase: 0 }
+      : (opts.surcharges || {});
     var tagR = tagRatesEffective(shift.employerId || 0, employers, opts.tagRates);
     var shiftR = shiftRatesEffective(shift.employerId || 0, employers, opts.shiftRates);
     var rule = lunchRuleFor(rules, shift.employerId, shift.lunchMode);
@@ -453,7 +458,7 @@ var PDCalc = (function () {
       var rate = rateOfShift(shift, employers, opts.globalRate, tagR, shiftR);
       if (!(rate > 0)) return { base: 0, surcharges: 0, gross: 0 };
       var base = (net / 60) * rate;
-      var sur = surchargeOfInterval(shift.startMs, shift.endMs, rate, opts.surcharges || {});
+      var sur = surchargeOfInterval(shift.startMs, shift.endMs, rate, surchargeInputs);
       return { base: base, surcharges: sur, gross: base + sur };
     }
     var durations = shift.segments.map(function (sg) { return dur(sg.startMs, sg.endMs, wall); });
@@ -470,7 +475,7 @@ var PDCalc = (function () {
       if (!(r > 0)) return;
       var netS = Math.max(0, durations[i] - shares[i].lunchMinutes - shares[i].breakMinutes);
       b += (netS / 60) * r;
-      s += surchargeOfInterval(sg.startMs, sg.endMs, r, opts.surcharges || {});
+      s += surchargeOfInterval(sg.startMs, sg.endMs, r, surchargeInputs);
     });
     return { base: b, surcharges: s, gross: b + s };
   }
@@ -526,7 +531,7 @@ var PDCalc = (function () {
     return sorted;
   }
 
-  function payrollFromGross(gross, surcharges, p) {    // p: {allowance, taxMode, flatRate, brackets:[{limit,rate}], health, social, fixed, fixedMode}
+  function payrollFromGross(gross, surcharges, p) {    // p: {allowance, taxMode, flatRate, brackets:[{limit,rate}], health, social, fixed, fixedMode, selfEmployed, selfSocial, selfHealth}
     var fixed = Math.max(0, Number(p.fixed) || 0);
     var withFixed = (p.fixedMode === "add") ? gross + fixed : gross;
     var taxable = Math.max(0, withFixed - Math.max(0, Number(p.allowance) || 0));
@@ -543,11 +548,18 @@ var PDCalc = (function () {
     } else {
       tax = taxable * Math.min(100, Math.max(0, Number(p.flatRate) || 0)) / 100;
     }
-    var health = withFixed * Math.min(100, Math.max(0, Number(p.health) || 0)) / 100;
-    var social = withFixed * Math.min(100, Math.max(0, Number(p.social) || 0)) / 100;
-    var netBefore = withFixed - tax - health - social;
+    // Režim živnostník/firma (port Android EarningsSettings.TYPE_SELF_EMPLOYED):
+    // percentuálne % odvody sa nepočítajú; odvody do sociálnej a zdravotnej
+    // poisťovne sú fixné mesačné sumy, odpočítané z čistého odhadu.
+    var selfMode = !!p.selfEmployed;
+    var selfSocial = selfMode ? Math.max(0, Number(p.selfSocial) || 0) : 0;
+    var selfHealth = selfMode ? Math.max(0, Number(p.selfHealth) || 0) : 0;
+    var health = selfMode ? 0 : withFixed * Math.min(100, Math.max(0, Number(p.health) || 0)) / 100;
+    var social = selfMode ? 0 : withFixed * Math.min(100, Math.max(0, Number(p.social) || 0)) / 100;
+    var netBefore = withFixed - tax - health - social - selfSocial - selfHealth;
     var net = (p.fixedMode === "add") ? netBefore : netBefore - fixed;
-    return { gross: withFixed, taxable: taxable, tax: tax, health: health, social: social, net: net, surcharges: surcharges, fixed: fixed };
+    return { gross: withFixed, taxable: taxable, tax: tax, health: health, social: social,
+      selfSocial: selfSocial, selfHealth: selfHealth, net: net, surcharges: surcharges, fixed: fixed };
   }
 
   // ---- OldShifts (hranica = začiatok dňa v lokálnej zóne, porovnáva sa start) ----
@@ -566,6 +578,10 @@ var PDCalc = (function () {
     return { count: old.length, minutes: minutes };
   }
 
+  // Port PdfTemplate zo :shared — kľúče sa ukladajú do nastavení, neznámy
+  // kľúč padne na klasickú (rovnako ako PdfTemplate.fromKey).
+  var PDF_TEMPLATES = ["classic", "modern", "minimal", "compact", "bold", "elegant",
+    "slate", "banner", "grid", "mono", "soft", "large"];
   var PRESETS = ["#1565C0", "#2E7D32", "#C62828", "#EF6C00", "#6A1B9A", "#00838F",
     "#AD1457", "#F9A825", "#4527A0", "#558B2F", "#4E342E", "#616161"];
   function parseHex(text) {
@@ -598,6 +614,7 @@ var PDCalc = (function () {
     earningsOfShift: earningsOfShift, earningsTotals: earningsTotals, earningsByTag: earningsByTag, payrollFromGross: payrollFromGross,
     hasAnyRate: hasAnyRate, parseBrackets: parseBrackets,
     cutoffMillis: cutoffMillis, oldShiftsPreview: oldShiftsPreview,
+    PDF_TEMPLATES: PDF_TEMPLATES,
     PRESETS: PRESETS, parseHex: parseHex
   };
 })();
