@@ -83,10 +83,14 @@
     a.href = URL.createObjectURL(blob); a.download = name; a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 1500);
   }
+  // Port Kotlin quoteCsvCell (Csv.kt): vždy v úvodzovkách + stráž proti
+  // formula injection — bunka začínajúca (po medzerách/tabulátoroch)
+  // =, +, - alebo @ dostane prefix ', inak by sa v Exceli/LibreOffice
+  // spustila ako vzorec. Číselné stĺpce (durationCsv) ostávajú bez úvodzoviek.
   function csvCell(v) {
     var s = String(v == null ? "" : v);
-    if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
-    return s;
+    var guarded = /^[ \t]*[=+\-@]/.test(s) ? "'" + s : s;
+    return '"' + guarded.replace(/"/g, '""') + '"';
   }
 
   // ---------------------------------------------------------------- stav ---
@@ -123,8 +127,9 @@
   var route = { name: "prehlad", param: null };
   // Verzia appky (musí sedieť s APP_VERSION v sw.js). Čo je nového sa ukáže
   // raz po aktualizácii (porovnáva sa cez localStorage, pozri showWhatsNew).
-  var APP_VERSION = "1.5.1";
+  var APP_VERSION = "1.5.2";
   var WHATS_NEW = [
+    { version: "1.5.2", keys: ["web_whatsnew_152_link", "web_whatsnew_152_paste"] },
     { version: "1.5.1", keys: ["web_whatsnew_151_apk", "web_whatsnew_151_pdf", "web_whatsnew_151_earnings"] },
     { version: "1.5.0", keys: ["web_whatsnew_150_material", "web_whatsnew_150_person_filter", "web_whatsnew_150_person_summary", "web_whatsnew_150_lunch_manual"] },
     { version: "1.4.1", keys: ["web_whatsnew_141_lock", "web_whatsnew_141_lunch"] },
@@ -185,9 +190,20 @@
   function validShift(o) {
     // lunchMode (manuálna voľba obedu) môže chýbať (staré zápisy = auto) alebo
     // byť celé číslo 0..2 — čokoľvek iné je rozbitý zápis.
-    return o && typeof o === "object" && isFinite(o.startMs) && isFinite(o.endMs) &&
+    if (!(o && typeof o === "object" && isFinite(o.startMs) && isFinite(o.endMs) &&
       (o.lunchMode == null || (typeof o.lunchMode === "number" && o.lunchMode >= 0 &&
-        o.lunchMode <= 2 && o.lunchMode % 1 === 0));
+        o.lunchMode <= 2 && o.lunchMode % 1 === 0)))) return false;
+    // Tvary, ktoré render/enrich číta cez .map — nečíselný/neaerový tvar
+    // (napr. segments:{a:1} z ručne upraveného importu) by inak prešiel
+    // validáciou a rozbil prvý render navždy (záloha by sa nespustila).
+    if (o.segments != null && !Array.isArray(o.segments)) return false;
+    if (o.tagIds != null && !Array.isArray(o.tagIds)) return false;
+    if (o.personIds != null && !Array.isArray(o.personIds)) return false;
+    if (Array.isArray(o.segments) && o.segments.some(function (sg) {
+      return !(sg && typeof sg === "object" && isFinite(sg.startMs) && isFinite(sg.endMs)) ||
+        (sg.tagIds != null && !Array.isArray(sg.tagIds));
+    })) return false;
+    return true;
   }
   function validState(o) {
     if (!o || typeof o !== "object" || !Array.isArray(o.shifts) || !Array.isArray(o.tags) ||
@@ -195,9 +211,10 @@
     // Povrchová kontrola nestačí: {shifts:[null]} prejde Array.isArray a rozpadne
     // prvý render — validuj aj prvky, ktoré render číta priamo.
     if (o.shifts.some(function (s) { return !validShift(s); })) return false;
-    if (o.tags.some(function (t) { return !(t && typeof t === "object"); })) return false;
-    if (o.employers.some(function (e) { return !(e && typeof e === "object"); })) return false;
-    if (o.persons.some(function (p) { return !(p && typeof p === "object"); })) return false;
+    // name musí byť string — render na ňom volá toLowerCase()/trim.
+    if (o.tags.some(function (t) { return !(t && typeof t === "object" && typeof t.name === "string"); })) return false;
+    if (o.employers.some(function (e) { return !(e && typeof e === "object" && typeof e.name === "string"); })) return false;
+    if (o.persons.some(function (p) { return !(p && typeof p === "object" && typeof p.name === "string"); })) return false;
     return true;
   }
   function applySaved(saved) {
@@ -216,7 +233,23 @@
     state.shifts.forEach(function (s) {
       var lm = Number(s.lunchMode);
       s.lunchMode = (isFinite(lm) && lm >= 0 && lm <= 2 && lm % 1 === 0) ? lm : 0;
+      // Tvary čítané cez .map v enrich/render: coercuj namiesto pádu.
+      if (!Array.isArray(s.tagIds)) s.tagIds = [];
+      if (!Array.isArray(s.personIds)) s.personIds = [];
+      if (!Array.isArray(s.segments)) s.segments = [];
+      s.segments = s.segments.filter(function (sg) {
+        return sg && typeof sg === "object" && isFinite(sg.startMs) && isFinite(sg.endMs);
+      });
+      s.segments.forEach(function (sg) { if (!Array.isArray(sg.tagIds)) sg.tagIds = []; });
+      if (typeof s.notes !== "string") s.notes = s.notes == null ? "" : String(s.notes);
     });
+    // Farby idú do style="" — validuj tvar #rrggbb, inak predvolená.
+    // (esc() bráni únik z atribútu, nie CSS deklarácie/url() z importu.)
+    function saneColor(c) { return (typeof c === "string" && /^#[0-9a-fA-F]{6}$/.test(c)) ? c : "#1565C0"; }
+    state.tags.forEach(function (t) { t.color = saneColor(t.color); if (typeof t.name !== "string") t.name = ""; });
+    state.employers.forEach(function (e) { e.color = saneColor(e.color); if (typeof e.name !== "string") e.name = ""; });
+    state.persons.forEach(function (pp) { if (typeof pp.name !== "string") pp.name = ""; });
+    state.settings.accent = saneColor(state.settings.accent);
   }
   function loadState() {
     return PDStore.getState().then(function (saved) {
@@ -294,8 +327,15 @@
   function enrichAll(list) { var m = maps(); return list.map(function (s) { return enrichShift(s, m); }); }
   function lunchRules() { return maps().rules; }
   function wallMap() { return maps().wm; }
-  function lunchWindow() { return { startMinutes: state.settings.lunchWindowStart || 660, endMinutes: state.settings.lunchWindowEnd || 840 }; }
+  function lunchWindow() { return { startMinutes: state.settings.lunchWindowStart == null ? 660 : state.settings.lunchWindowStart, endMinutes: state.settings.lunchWindowEnd == null ? 840 : state.settings.lunchWindowEnd }; }
   function employerOf(id) { return state.employers.find(function (e) { return String(e.id) === String(id); }) || null; }
+  // Exportný názov zamestnávateľa: whitespace-only exportName padá na name
+  // (Kotlin Employer.exportLabel používa ifBlank, nie ||).
+  function employerExportLabel(e) {
+    if (!e) return "";
+    var x = e.exportName;
+    return (typeof x === "string" && x.trim()) ? x : (e.name || "");
+  }
   function nextFreeTagColor() {
     var used = {};
     state.tags.forEach(function (t) { if (t.color) used[String(t.color).toUpperCase()] = 1; });
@@ -526,6 +566,15 @@
     }
     var ok = ["prehlad", "nova", "upravit", "suhrn", "znacky", "zamestnavatelia", "osoby", "nastavenia", "o-aplikacii"];
     if (ok.indexOf(name) < 0) name = "prehlad";
+    // Odkaz bez účtu (#zmeny=<telo>): nie je to router — telo sa rozbalí do
+    // importného náhľadu a z URL sa odoberie, aby reload nezopakoval náhľad.
+    var linkImport = h.match(/^#zmeny=([^&]+)/);
+    if (linkImport) {
+      try { history.replaceState(null, "", location.pathname + location.search + "#prehlad"); } catch (e) {}
+      route = { name: "prehlad", param: null };
+      startShareImport(linkImport[1]);
+      return;
+    }
     route = { name: name, param: param };
     if (name === "nova") startEditor(null);
     if (name === "upravit" && param) startEditor(param);
@@ -704,37 +753,91 @@
   }
 
   // -------------------------------------------------------------- zámok ---
-  function sha256(str) {
-    if (window.crypto && crypto.subtle && crypto.subtle.digest) {
-      return crypto.subtle.digest("SHA-256", new TextEncoder().encode(str)).then(function (buf) {
-        var bytes = new Uint8Array(buf), hex = "";
-        for (var i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, "0");
-        return hex;
-      });
+  // PIN: PBKDF2-SHA256 (soľ 16 B, 100k iterácií) — rovnaká latka ako
+  // Android AppLock. Starý formát (holý SHA-256 hex) sa pri úspešnom
+  // odomknutí prepíše na PBKDF2 ("upgrade on unlock"), inak by existujúci
+  // používatelia po tejto zmene zostali zamknutí vonku.
+  var PIN_ITERATIONS = 100000;
+  function pinB64(bytes) {
+    var bin = "", i;
+    for (i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + 0x8000, bytes.length)));
+    return btoa(bin);
+  }
+  function pinUnb64(text) {
+    var bin = atob(text), out = new Uint8Array(bin.length), i;
+    for (i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function sha256Hex(str) {
+    return crypto.subtle.digest("SHA-256", new TextEncoder().encode(str)).then(function (buf) {
+      var bytes = new Uint8Array(buf), hex = "", i;
+      for (i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, "0");
+      return hex;
+    });
+  }
+  function hashPin(pin) {
+    var salt = new Uint8Array(16);
+    window.crypto.getRandomValues(salt);
+    return crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]).then(function (key) {
+      return crypto.subtle.deriveBits({ name: "PBKDF2", salt: salt, iterations: PIN_ITERATIONS, hash: "SHA-256" }, key, 256);
+    }).then(function (bits) {
+      return "pbkdf2$" + PIN_ITERATIONS + "$" + pinB64(salt) + "$" + pinB64(new Uint8Array(bits));
+    });
+  }
+  function verifyPin(pin, stored) {
+    if (typeof stored !== "string" || !stored || !(window.crypto && crypto.subtle)) return Promise.resolve(false);
+    var parts = stored.split("$");
+    if (parts[0] === "pbkdf2" && parts.length === 4) {
+      var iter = parseInt(parts[1], 10);
+      if (!isFinite(iter) || iter < 1) return Promise.resolve(false);
+      var salt;
+      try { salt = pinUnb64(parts[2]); } catch (e) { return Promise.resolve(false); }
+      return crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]).then(function (key) {
+        return crypto.subtle.deriveBits({ name: "PBKDF2", salt: salt, iterations: iter, hash: "SHA-256" }, key, 256);
+      }).then(function (bits) {
+        var got = pinB64(new Uint8Array(bits)), want = parts[3], diff = got.length ^ want.length, i;
+        for (i = 0; i < got.length && i < want.length; i++) diff |= got.charCodeAt(i) ^ want.charCodeAt(i);
+        return diff === 0;
+      }).catch(function () { return false; });
     }
-    var h = 0;
-    for (var i = 0; i < str.length; i++) h = ((h << 5) - h + str.charCodeAt(i)) | 0;
-    return Promise.resolve("simple:" + h);
+    return sha256Hex(pin).then(function (h) { return h === stored; }).catch(function () { return false; });
   }
   function renderLock() {
     $("pd-app").innerHTML =
       '<div class="pd-lock"><h1>' + esc(S("web_local_locked", "Appka je zamknutá")) + "</h1>" +
       '<p class="hint">' + esc(S("lock_unlock_hint", "")) + "</p>" +
-      '<input id="pd-lock-input" type="password" inputmode="numeric" autocomplete="off" maxlength="32" placeholder="' + esc(S("web_pin_placeholder", "PIN")) + '">' +
+      '<input id="pd-lock-input" type="password" inputmode="numeric" autocomplete="off" maxlength="64" placeholder="' + esc(S("web_pin_placeholder", "PIN")) + '">' +
       '<div class="pd-lock-msg" id="pd-lock-msg"></div>' +
       '<button id="pd-lock-btn" class="btn" type="button">' + esc(S("web_local_unlock", "Odomknúť")) + "</button></div>";
     var input = $("pd-lock-input");
+    var lockAttempts = 0;
     function go() {
-      sha256(input.value || "").then(function (h) {
-        if (h === state.lock.hash) {
+      var btn = $("pd-lock-btn");
+      if (btn && btn.disabled) return;
+      var pin = input.value || "";
+      verifyPin(pin, state.lock.hash).then(function (ok) {
+        if (ok) {
           locked = false;
           input.value = "";
-          render();
-          // Odomknutá appka dobehnú startupové dialógy (novinky sa zamknutému
-          // užívateľovi inak nikdy neukážu).
-          startupDialogs();
+          var done = function () {
+            render();
+            // Odomknutá appka dobehnú startupové dialógy (novinky sa zamknutému
+            // užívateľovi inak nikdy neukážu).
+            startupDialogs();
+          };
+          if (/^pbkdf2\$/.test(state.lock.hash || "")) { done(); return; }
+          // Legacy SHA-256 hash: PIN je práve overený, prepíš na PBKDF2.
+          hashPin(pin).then(function (h) { state.lock.hash = h; return saveState(); }).then(done).catch(done);
         }
-        else $("pd-lock-msg").textContent = S("lock_wrong_secret", "");
+        else {
+          // Backoff: opakovaný brute-force má cenu len pri okamžitých pokusoch.
+          lockAttempts++;
+          var delay = Math.min(30000, 1000 * Math.pow(2, lockAttempts - 1));
+          input.disabled = true;
+          if (btn) btn.disabled = true;
+          $("pd-lock-msg").textContent = S("lock_wrong_secret", "");
+          setTimeout(function () { input.disabled = false; if (btn) btn.disabled = false; input.focus(); }, delay);
+        }
       });
     }
     $("pd-lock-btn").addEventListener("click", go);
@@ -799,7 +902,7 @@
   function todayShifts() {
     var now = new Date();
     var s = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
-    var e = s + 86400000 - 1;
+    var e = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0).getTime() - 1; // budúca polnoc, nie +86400 s (DST deň má 23/25 h)
     return state.shifts.filter(function (x) { return x.startMs >= s && x.startMs <= e; }).sort(function (a, b) { return a.startMs - b.startMs; });
   }
 
@@ -843,8 +946,8 @@
   // sa počítajú do dňa štartu, ako všade inde v appke).
   function dailyChartHtml(from, to, list, tf) {
     if (!from || !to) return "";
-    var span = Math.floor((new Date(to.getFullYear(), to.getMonth(), to.getDate()).getTime() -
-      new Date(from.getFullYear(), from.getMonth(), from.getDate()).getTime()) / 86400000) + 1;
+    var span = Math.round((Date.UTC(to.getFullYear(), to.getMonth(), to.getDate()) -
+      Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())) / 86400000) + 1; // UTC: lokálny rozdiel na DST dni nie je násobok 24 h
     if (span <= 0 || span > 92) return "";
     var m = maps();
     var days = [];
@@ -1123,11 +1226,7 @@
     var sl = $("pd-share-load");
     if (sl) sl.addEventListener("click", function () {
       var text = ($("pd-share-text").value || "");
-      var parsed = shareParse(text);
-      if (!parsed) { toast(S("import_invalid", "")); return; }
-      ui.shareImport = { shifts: parsed, selected: parsed.map(function () { return true; }),
-        tagChoices: importTagChoices(parsed) };
-      render();
+      startShareImport(text);
     });
     document.querySelectorAll(".pd-share-sel").forEach(function (c) {
       c.addEventListener("change", function () {
@@ -1323,7 +1422,7 @@
     return { start: sh.startMs, end: sh.endMs, notes: sh.notes || "", retroactive: !!sh.retroactive,
       breakMinutes: sh.breakMinutes || 0,
       latitude: sh.latitude == null ? null : sh.latitude, longitude: sh.longitude == null ? null : sh.longitude,
-      employer: emp ? ((emp.exportName || emp.name).trim() || null) : null,
+      employer: emp ? ((emp.name || "").trim() || null) : null,
       // Značky značia riadok zmeny; pri delených idú na úseky (ShiftShare.toSharedShift).
       tags: enr.segments.length ? [] : enr.tags.map(function (t) { return t.name; }),
       segments: enr.segments.map(function (sg) {
@@ -1338,21 +1437,328 @@
     var lines = body.match(/.{1,96}/g) || [];
     return ([SHARE_HEADER]).concat(lines).join("\r\n");
   }
-  function shareParse(text) {
+  // --- Odkaz bez účtu ------------------------------------------------------
+  // Obsah cestuje v URL frágmente (#zmeny=<Base64URL tela>), takže nič nie
+  // je na serveri a odkaz sa dá vytvoriť aj bez synchronizácie. Dočasnosť
+  // je v balíku (`exp`) — import ju odmietne, keď uplynie. Prijímateľ je
+  // táto istá PWA (linkBase = vlastná adresa), takže funguje aj v podceste.
+  var LINK_TTL_DAYS = 7;
+  // QR zdieľanie je **zatiaľ deaktivované**: balík so smenami býva dlhý,
+  // takže matica je často stovky modulov a neskenuje sa spoľahlivo. Zapne
+  // sa spolu s ShiftShareLink.QR_ENABLED v :shared.
+  var QR_ENABLED = false;
+  var LINK_FRAGMENT_MARK = "zmeny";
+  var LINK_KEY_MARK = "k";
+  var LINK_ENVELOPE_HEADER = "PRACOVNADOBA-LINK1";
+  function linkEncode(shifts) {
+    return b64urlEncode(JSON.stringify({ v: 1, shifts: shifts, exp: Date.now() + LINK_TTL_DAYS * 86400000 }));
+  }
+  function linkBase() { return location.origin + location.pathname; }
+  function buildOfflineLink(shifts) {
+    return linkBase() + "#" + LINK_FRAGMENT_MARK + "=" + linkEncode(shifts);
+  }
+  // Hodnota za #<mark>= do konca riadku alebo & (rezerva pre ďalšie parametre).
+  function linkMarkValue(text, mark) {
+    var at = String(text || "").indexOf("#" + mark + "=");
+    if (at < 0) return null;
+    var rest = text.substring(at + mark.length + 2);
+    var end = rest.search(/[&\r\n]/);
+    var value = (end < 0 ? rest : rest.substring(0, end)).trim();
+    return value || null;
+  }
+  /** Surové bajty Base64URL textu (opak b64urlEncode bez UTF dekódovania). */
+  function b64urlBytes(text) {
+    var b64 = text.replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) b64 += "=";
+    var bin = atob(b64), bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+  /**
+   * Rozšifruje obálku (PRACOVNADOBA-LINK1 + Base64URL IV‖AES-GCM telo)
+   * kľúčom z tokenu #k= — WebCrypto, rovnaký tvar ako ShiftShareLink na
+   * Androide/desktope. Služba ani ktokoľvek medzi kľúč nevidia (frágment
+   * prehliadač neposiela). Chyba = reject.
+   */
+  function decryptEnvelope(envelopeText, keyToken) {
+    var text = String(envelopeText || "").replace(/\s+/g, "");
+    var at = text.indexOf(LINK_ENVELOPE_HEADER);
+    if (at < 0 || !keyToken) return Promise.reject(new Error("no envelope"));
+    var blob = b64urlBytes(text.substring(at + LINK_ENVELOPE_HEADER.length));
+    if (blob.length <= 12) return Promise.reject(new Error("bad blob"));
+    var rawKey = b64urlBytes(keyToken);
+    return crypto.subtle.importKey("raw", rawKey, { name: "AES-GCM" }, false, ["decrypt"])
+      .then(function (key) {
+        return crypto.subtle.decrypt({ name: "AES-GCM", iv: blob.subarray(0, 12) }, key, blob.subarray(12));
+      })
+      .then(function (plain) { return new TextDecoder().decode(plain); });
+  }
+  // Surové bajty → Base64URL token (kľúč do frágmentu #k=).
+  function bytesToB64url(bytes) {
+    var bin = "";
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  /**
+   * Šifrovanie pre paste službu (opačná strana [decryptEnvelope]): nový
+   * AES-256 kľúč + náhodný IV, obálka v rovnakom tvare ako Android/desktop
+   * (hlavička + Base64URL IV‖telo po riadkoch do 96 znakov).
+   */
+  function encryptEnvelope(jsonText) {
+    return crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt"])
+      .then(function (key) {
+        var iv = crypto.getRandomValues(new Uint8Array(12));
+        return Promise.all([
+          key,
+          crypto.subtle.exportKey("raw", key),
+          crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, new TextEncoder().encode(jsonText)),
+        ]).then(function (all) {
+          var iv2 = iv, ct = new Uint8Array(all[2]);
+          var blob = new Uint8Array(iv2.length + ct.length);
+          blob.set(iv2, 0); blob.set(ct, iv2.length);
+          var lines = bytesToB64url(blob).match(/.{1,96}/g) || [];
+          return { envelope: ([LINK_ENVELOPE_HEADER]).concat(lines).join("\r\n"), keyRaw: new Uint8Array(all[1]) };
+        });
+      });
+  }
+  // Paste služby pre šifrovaný odkaz (mirror :shared PasteServices):
+  // dpaste.com API v2 — form-urlencoded, expiry_days 1–365, odpoveď = URL;
+  // raw čítanie je <id>.txt (CORS echo-uje Origin, takže funguje z PWA).
+  var PASTE_SERVICES = [
+    { id: "dpaste", label: "dpaste.com", host: "dpaste.com", maxTtl: 365,
+      uploadUrl: "https://dpaste.com/api/v2/" },
+  ];
+  function pasteServiceById(id) {
+    return PASTE_SERVICES.find(function (s) { return s.id === id; }) || PASTE_SERVICES[0];
+  }
+  function pasteUpload(service, envelope, ttlDays) {
+    var body = new URLSearchParams();
+    body.set("content", envelope);
+    body.set("expiry_days", String(Math.max(1, Math.min(service.maxTtl, ttlDays))));
+    return fetch(service.uploadUrl, { method: "POST", body: body }).then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.text();
+    }).then(function (text) {
+      var url = String(text).trim().split(/\r?\n/)[0].trim();
+      if (!/^https?:\/\//i.test(url)) throw new Error("no url");
+      return url;
+    });
+  }
+  /**
+   * Šifrovaný odkaz: balík (smeny + exp) → AES-256-GCM → upload na službu
+   * → link s kľúčom vo frágmente. Služba vidí len náhodné bajty.
+   */
+  function createPasteLink(shared, service) {
+    var json = JSON.stringify({ v: 1, shifts: shared, exp: Date.now() + LINK_TTL_DAYS * 86400000 });
+    return encryptEnvelope(json).then(function (enc) {
+      return pasteUpload(service, enc.envelope, LINK_TTL_DAYS).then(function (url) {
+        return url.trimEnd("/") + "#k=" + bytesToB64url(enc.keyRaw);
+      });
+    });
+  }
+  /**
+   * Raw URL ciphertextu: frágment sa odoberie a dpaste.com dáva obsah ako
+   * `<id>.txt` (HTML stránka by rozšírenie rozhasil — telo je v texte).
+   */
+  function pasteRawUrl(url) {
+    var u = String(url).trim(), at = u.indexOf("#");
+    if (at >= 0) u = u.substring(0, at);
+    if (/^https:\/\/dpaste\.com\//i.test(u) && !/\.txt$/i.test(u)) u += ".txt";
+    return u;
+  }
+  /** SSRF stráž ako v Kotlin PasteServices.download: fetch smie len na
+   *  presný host známej paste služby (HTTPS). Inak by vložený odkaz
+   *  mohol ticho búchať do LAN/localhost služieb používateľa. */
+  function pasteHostAllowed(url) {
+    try {
+      var u = new URL(String(url));
+      return u.protocol === "https:" && PASTE_SERVICES.some(function (sv) { return u.hostname === sv.host; });
+    } catch (e) { return false; }
+  }
+  /**
+   * Dialóg šifrovaného odkazu: výber služby (zapamätaný), **povinný súhlas**
+   * s odoslaním tretej strane (smeny sú osobné údaje) a vytvorenie —
+   * šifrovanie aj upload sú async; tlačidlo počas behu blokuje. Hotový
+   * link ide cez [shareOut] (navigator.share/schránka).
+   */
+  function showPasteDialog(shared) {
+    var expiresAt = Date.now() + LINK_TTL_DAYS * 86400000;
+    var expDate = new Date(expiresAt);
+    var expStr = expDate.getDate() + ". " + (expDate.getMonth() + 1) + ". " + expDate.getFullYear();
+    var remembered = "";
+    try { remembered = localStorage.getItem("pd_paste_service") || ""; } catch (e) {}
+    var wrap = document.createElement("div");
+    wrap.className = "pd-backup-overlay";
+    var radios = PASTE_SERVICES.map(function (s) {
+      return '<label class="check"><input type="radio" name="pd-paste-svc" value="' + esc(s.id) + '"' +
+        (s.id === pasteServiceById(remembered).id ? " checked" : "") + "> " + esc(s.label) + "</label>";
+    }).join("");
+    wrap.innerHTML = '<div class="pd-backup-card" role="dialog" aria-modal="true" aria-label="' + esc(S("share_paste", "")) + '">' +
+      "<h3>" + esc(S("share_paste", "Šifrovaný odkaz (služba poznámok)")) + "</h3>" +
+      '<p class="hint">' + esc(F("share_paste_hint", [pasteServiceById(remembered).label, expStr], "")) + "</p>" +
+      radios +
+      '<label class="check"><input type="checkbox" id="pd-paste-consent"> ' + esc(S("share_paste_consent", "")) + "</label>" +
+      '<div class="row end" style="margin-top:12px">' +
+      '<button class="btn text small" id="pd-paste-close" type="button">' + esc(S("close", "Zavrieť")) + "</button>" +
+      '<button class="btn" id="pd-paste-create" type="button" disabled>' + esc(S("share_paste", "")) + "</button></div></div>";
+    document.body.appendChild(wrap);
+    function close() { wrap.remove(); }
+    var consent = wrap.querySelector("#pd-paste-consent");
+    var create = wrap.querySelector("#pd-paste-create");
+    function chosenService() {
+      var sel = wrap.querySelector('input[name="pd-paste-svc"]:checked');
+      return pasteServiceById(sel ? sel.value : "");
+    }
+    function refreshHint() {
+      var hint = wrap.querySelector("p.hint");
+      hint.textContent = F("share_paste_hint", [chosenService().label, expStr], "");
+    }
+    consent.addEventListener("change", function () { create.disabled = !consent.checked; });
+    wrap.querySelectorAll('input[name="pd-paste-svc"]').forEach(function (r) {
+      r.addEventListener("change", function () {
+        try { localStorage.setItem("pd_paste_service", r.value); } catch (e) {}
+        refreshHint();
+      });
+    });
+    wrap.addEventListener("click", function (ev) { if (ev.target === wrap) close(); });
+    wrap.querySelector("#pd-paste-close").addEventListener("click", close);
+    create.addEventListener("click", function () {
+      create.disabled = true;
+      createPasteLink(shared, chosenService())
+        .then(function (link) {
+          close();
+          shareOut(link);
+          toast(S("share_paste_done", "Šifrovaný odkaz skopírovaný do schránky"));
+        })
+        .catch(function () {
+          close();
+          toast(S("share_paste_failed", "Odoslanie na službu sa nepodarilo."));
+        });
+    });
+  }
+  /** Import paste URL: doťah ciphertextu + dešifrovanie → hotový balík. */
+  function pasteImport(url) {
+    if (!pasteHostAllowed(url)) { toast(S("share_paste_failed", "Odoslanie na službu sa nepodarilo.")); return; }
+    fetch(pasteRawUrl(url), { cache: "no-store" })
+      .then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.text();
+      })
+      .then(function (body) { return decryptEnvelope(body, linkMarkValue(url, LINK_KEY_MARK)); })
+      .then(function (json) { startShareImport(json); })
+      .catch(function () { toast(S("share_paste_failed", "Odoslanie na službu sa nepodarilo.")); });
+  }
+  // Nový tvar: balík sa číta raz (hlavička, JSON, frágment) — parse aj
+  // hláška vypršania čerpajú z rovnakého dekódovania.
+  function shareBodyOf(text) {
     text = String(text || "");
-    var body = null;
+    var fragment = linkMarkValue(text, LINK_FRAGMENT_MARK);
+    if (fragment) {
+      try { return JSON.parse(b64urlDecode(fragment)); } catch (e) { return null; }
+    }
     if (text.indexOf(SHARE_HEADER) >= 0) {
       var b = text.substring(text.indexOf(SHARE_HEADER) + SHARE_HEADER.length).replace(/[\r\n\s]+/g, "");
       if (!b) return null;
-      try { body = JSON.parse(b64urlDecode(b)); } catch (e) { return null; }
-    } else if (text.trim().indexOf("{") === 0) {
-      try { body = JSON.parse(text); } catch (e) { return null; }
+      try { return JSON.parse(b64urlDecode(b)); } catch (e) { return null; }
     }
+    if (text.trim().indexOf("{") === 0) {
+      try { return JSON.parse(text); } catch (e) { return null; }
+    }
+    return null;
+  }
+  function expiredBodyOf(body) { return !!body && body.exp > 0 && body.exp <= Date.now(); }
+  function validShiftsOf(body) {
     if (!body || !Array.isArray(body.shifts)) return null;
+    // Strop na surovom zozname, prísne číselné typy (isFinite("123") by
+    // reťazec pustil — kotlinx dekodér ho odmietne). Parita: ShiftShare.parse.
+    if (body.shifts.length > 10000) return null;
+    var list = body.shifts.filter(function (s) { return s && typeof s === "object" && typeof s.start === "number" && typeof s.end === "number" && isFinite(s.start) && isFinite(s.end) && s.end > s.start; });
+    return list.length ? list : null;
+  }
+  function shareParse(text) {
     // Rozsah ako ShiftShare.parse: prázdny balík aj desaťtisíce zmien = omylom.
-    var list = body.shifts.filter(function (s) { return s && typeof s === "object" && isFinite(s.start) && isFinite(s.end) && s.end > s.start; });
-    if (!list.length || list.length > 10000) return null;
-    return list;
+    return validShiftsOf(shareBodyOf(text));
+  }
+  /**
+   * Jednotný vstup importu: zdieľací text, odkaz s frágmentom, aj (async)
+   * paste URL s kľúčom. Náhľad aj značkové voľby sú rovnaké ako pri
+   * importe textu — nič sa nepíše bez potvrdenia.
+   */
+  function startShareImport(text) {
+    var body = shareBodyOf(text);
+    if (!body && String(text).indexOf(LINK_ENVELOPE_HEADER) >= 0 && linkMarkValue(text, LINK_KEY_MARK)) {
+      // Skopírovaná šifrovaná obálka (napr. z raw stránky paste služby):
+      // dešifruj a pokračuj ako obyčajný balík (Kotlin sharedFromText).
+      decryptEnvelope(text, linkMarkValue(text, LINK_KEY_MARK)).then(function (json) {
+        if (json) startShareImport(json);
+        else toast(S("import_invalid", ""));
+      }).catch(function () { toast(S("import_invalid", "")); });
+      return;
+    }
+    if (!body) {
+      // Paste URL bez obsahu v texte: ciphertext sa doťahuje fetchom
+      // (kľúč zostáva v frágmente, prehliadač ho serveru nepošle).
+      if (linkMarkValue(text, LINK_KEY_MARK) && /^https?:\/\//i.test(String(text).trim())) {
+        pasteImport(String(text).trim());
+        return;
+      }
+      if (expiredShareText(text)) { toast(S("import_expired", "Zdieľanie už vypršalo.")); return; }
+      toast(S("import_invalid", "")); return;
+    }
+    if (expiredBodyOf(body)) { toast(S("import_expired", "Zdieľanie už vypršalo.")); return; }
+    var parsed = validShiftsOf(body);
+    if (!parsed) { toast(S("import_invalid", "")); return; }
+    ui.shareImport = { shifts: parsed, selected: parsed.map(function () { return true; }),
+      tagChoices: importTagChoices(parsed) };
+    render();
+  }
+  // Hláška vypršania pre text bez čitateľného tela (hlavičkový tvar alebo
+  // šifrovaný tvar, ktorý sa synchronne nečíta) — rovnaké pravidlá ako
+  // ShiftShareLink.isExpiredText.
+  function expiredShareText(text) {
+    var body = shareBodyOf(text);
+    if (body) return expiredBodyOf(body);
+    return false;
+  }
+  // QR kód: matica z qrcode-generator (MIT, vendornutá) na plátno —
+  // rovnaký obsah ako Android/desktop (QR kód odkazu alebo textu).
+  function drawQr(canvas, content) {
+    var qr;
+    try {
+      qr = qrcode(0, "M");
+      qr.addData(content, "Byte");
+      qr.make();
+    } catch (e) { return false; }
+    var n = qr.getModuleCount(), border = 2, cell = 8;
+    canvas.width = (n + border * 2) * cell;
+    canvas.height = (n + border * 2) * cell;
+    var ctx = canvas.getContext("2d");
+    ctx.fillStyle = getComputedStyle(document.body).color || "#000";
+    for (var r = 0; r < n; r++) {
+      for (var c = 0; c < n; c++) {
+        if (qr.isDark(r, c)) ctx.fillRect((c + border) * cell, (r + border) * cell, cell, cell);
+      }
+    }
+    return true;
+  }
+  function showQrDialog(title, content) {
+    var wrap = document.createElement("div");
+    wrap.className = "pd-backup-overlay";
+    wrap.innerHTML = '<div class="pd-backup-card" role="dialog" aria-modal="true" aria-label="' + esc(title) + '">' +
+      "<h3>" + esc(title) + "</h3>" +
+      '<p class="hint">' + esc(S("share_qr_hint", "Adresát naskenuje kamerou.")) + "</p>" +
+      '<canvas id="pd-qr-canvas" style="width:256px;max-width:100%"></canvas>' +
+      '<div class="row end" style="margin-top:12px"><button class="btn text small" id="pd-qr-close" type="button">' +
+      esc(S("close", "Zavrieť")) + "</button></div></div>";
+    document.body.appendChild(wrap);
+    function close() { wrap.remove(); }
+    if (!drawQr(wrap.querySelector("#pd-qr-canvas"), content)) {
+      close();
+      toast(S("share_qr_too_long", "Obsah je príliš dlhý na QR kód."));
+      return;
+    }
+    wrap.addEventListener("click", function (ev) { if (ev.target === wrap) close(); });
+    wrap.querySelector("#pd-qr-close").addEventListener("click", close);
   }
   function shareOut(text) {
     if (navigator.share) {
@@ -1367,7 +1773,40 @@
   function shareShift(id) {
     var sh = state.shifts.find(function (s) { return String(s.id) === String(id); });
     if (!sh) return;
-    shareOut(shareEncode([sharedShiftOf(sh)]));
+    var shared = [sharedShiftOf(sh)];
+    // Menu zdieľania: text (navigator.share/schránka), odkaz bez účtu a
+    // QR kód — QR ako voľba, nie samostatné tlačidlo pri zmeni.
+    var wrap = document.createElement("div");
+    wrap.className = "pd-backup-overlay";
+    wrap.innerHTML = '<div class="pd-backup-card" role="dialog" aria-modal="true" aria-label="' + esc(S("share_title", "Zdieľanie")) + '">' +
+      "<h3>" + esc(S("share_title", "Zdieľanie")) + "</h3>" +
+      '<div class="row"><button class="btn" id="pd-sh-text" type="button">' + esc(S("share_text", "Zdieľať ako text")) + "</button></div>" +
+      '<div class="row"><button class="btn" id="pd-sh-link" type="button">' + esc(S("share_link_offline", "Odkaz bez účtu")) + "</button></div>" +
+      '<div class="row"><button class="btn" id="pd-sh-paste" type="button">' + esc(S("share_paste", "Šifrovaný odkaz (služba poznámok)")) + "</button></div>" +
+      (QR_ENABLED ? '<div class="row"><button class="btn" id="pd-sh-qr" type="button">' + esc(S("share_qr", "QR kód")) + "</button></div>" : "") +
+      '<div class="row end" style="margin-top:12px"><button class="btn text small" id="pd-sh-close" type="button">' +
+      esc(S("close", "Zavrieť")) + "</button></div></div>";
+    document.body.appendChild(wrap);
+    function close() { wrap.remove(); }
+    wrap.addEventListener("click", function (ev) { if (ev.target === wrap) close(); });
+    wrap.querySelector("#pd-sh-close").addEventListener("click", close);
+    wrap.querySelector("#pd-sh-text").addEventListener("click", function () {
+      close();
+      shareOut(shareEncode(shared));
+    });
+    wrap.querySelector("#pd-sh-link").addEventListener("click", function () {
+      close();
+      shareOut(buildOfflineLink(shared));
+    });
+    wrap.querySelector("#pd-sh-paste").addEventListener("click", function () {
+      close();
+      showPasteDialog(shared);
+    });
+    var qrBtn = wrap.querySelector("#pd-sh-qr");
+    if (qrBtn) qrBtn.addEventListener("click", function () {
+      close();
+      showQrDialog(S("share_qr_link_title", "QR kód odkazu"), buildOfflineLink(shared));
+    });
   }
   // Import zmien z textu (port ShiftImporter): o značkách rozhodne mapa
   // voľby z náhľadu (pridať ako novú / spáriť s existujúcou / vynechať),
@@ -1428,26 +1867,33 @@
       if (k in resolver) return resolver[k];
       return byName[k] ? byName[k].id : null;
     }
+    function dedupeIds(ids) { return ids.filter(function (v, i) { return ids.indexOf(v) === i; }); }
+    function sanePair(lat, lon) {
+      return (typeof lat === "number" && typeof lon === "number" && isFinite(lat) && isFinite(lon) &&
+        lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) ? [lat, lon] : [null, null];
+    }
     var now = Date.now(), added = 0;
     shared.forEach(function (s) {
-      if (!(isFinite(s.start) && isFinite(s.end) && s.end > s.start)) return;
-      var segs = (s.segments || []).slice().sort(function (a, b) { return (a.start || 0) - (b.start || 0); })
-        .filter(function (sg) { return sg && sg.end > sg.start; })
+      if (!(typeof s.start === "number" && typeof s.end === "number" && isFinite(s.start) && isFinite(s.end) && s.end > s.start)) return;
+      var segs = (Array.isArray(s.segments) ? s.segments : []).slice().sort(function (a, b) { return (a.start || 0) - (b.start || 0); })
+        .filter(function (sg) { return sg && typeof sg.start === "number" && typeof sg.end === "number" && sg.end > sg.start; })
         .map(function (sg) {
+          var sp = sanePair(sg.latitude, sg.longitude);
           return { id: uid(), startMs: sg.start, endMs: sg.end,
-            tagIds: (sg.tags || []).map(resolveTag).filter(Boolean),
+            tagIds: dedupeIds((Array.isArray(sg.tags) ? sg.tags : []).map(resolveTag).filter(Boolean)),
             lunchMinutes: sg.lunchMinutes == null ? -1 : sg.lunchMinutes,
             breakMinutes: sg.breakMinutes == null ? -1 : sg.breakMinutes,
-            latitude: sg.latitude == null ? null : sg.latitude,
-            longitude: sg.longitude == null ? null : sg.longitude,
+            latitude: sp[0],
+            longitude: sp[1],
             notes: sg.notes || "", rate: 0 };
         });
+      var hp = sanePair(s.latitude, s.longitude);
       state.shifts.push({ id: uid(), startMs: s.start, endMs: s.end, notes: s.notes || "",
         breakMinutes: s.breakMinutes || 0, employerId: 0, rate: 0, retroactive: !!s.retroactive,
         lunchMode: 0,
-        tagIds: (s.tags || []).map(resolveTag).filter(Boolean),
-        personIds: [], latitude: s.latitude == null ? null : s.latitude,
-        longitude: s.longitude == null ? null : s.longitude,
+        tagIds: dedupeIds((Array.isArray(s.tags) ? s.tags : []).map(resolveTag).filter(Boolean)),
+        personIds: [], latitude: hp[0],
+        longitude: hp[1],
         createdAt: now, updatedAt: now, segments: segs });
       added++;
     });
@@ -1561,7 +2007,7 @@
       startMs = new Date(date.getFullYear(), date.getMonth(), date.getDate(), f.h, f.m, 0, 0).getTime();
       endMs = new Date(date.getFullYear(), date.getMonth(), date.getDate(), t.h, t.m, 0, 0).getTime();
       if (endMs === startMs) return "";
-      if (endMs < startMs) endMs += 86400000; // cez polnoc, ako saveEditor
+      if (endMs < startMs) endMs = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1, t.h, t.m, 0, 0).getTime(); // cez polnoc (stenový čas, nie +24 h — DST)
       if (endMs - startMs > 24 * 3600000) return "";
     }
     var tf = state.settings.timeFormat === "hours_minutes" ? "hours_minutes" : "decimal";
@@ -1839,7 +2285,7 @@
         // inak by sa „08:00–08:00“ poticho stalo celodennou smenou.
         toast(S("web_editor_equal_times", "Od a Do sa nesmú rovnať.")); return;
       }
-      if (endMs < startMs) endMs += 86400000; // cez polnoc, ako Android
+      if (endMs < startMs) endMs = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1, t.h, t.m, 0, 0).getTime(); // cez polnoc ako stenový čas (DST deň nemá 24 h)
       if (endMs - startMs > 24 * 3600000) { toast(S("web_editor_duration", "")); return; }
     }
     if (ed.breakMinutes < 0 || ed.breakMinutes > 180) { toast(S("web_editor_break_range", "")); return; }
@@ -1901,7 +2347,7 @@
       tagRates: !!state.settings.earningsTagRates, shiftRates: !!state.settings.earningsShiftRates,
       surcharges: { saturdayPct: Number(e.saturdayPct) || 0, sundayPct: Number(e.sundayPct) || 0,
         nightPct: Number(e.nightPct) || 0,
-        nightFromMin: Math.round((Number(e.nightFrom) || 22) * 60), nightToMin: Math.round((Number(e.nightTo) || 6) * 60),
+        nightFromMin: Math.round((e.nightFrom == null || !isFinite(Number(e.nightFrom)) ? 22 : Number(e.nightFrom)) * 60), nightToMin: Math.round((e.nightTo == null || !isFinite(Number(e.nightTo)) ? 6 : Number(e.nightTo)) * 60),
         surchargeBase: Number(e.surchargeBase) || 0 }, wall: false,
       selfEmployed: !!e.selfEmployed };
   }
@@ -2150,7 +2596,7 @@
     if (r) base += "-" + isoDate(r.from) + "--" + isoDate(r.to);
     if (ui.empFilterSum) {
       var e = employerOf(ui.empFilterSum);
-      var nm = e ? (e.exportName || e.name) : "neznamy";
+      var nm = e ? employerExportLabel(e) : "neznamy";
       base += "-" + nm.trim().replace(/[^a-zA-Z0-9._-]+/g, "_");
     }
     return base + "." + ext;
@@ -2197,7 +2643,7 @@
       user: pick(emp && emp.userName, st.userName || ""),
       subtitle: pick(emp && emp.pdfSubtitle, st.pdfSubtitle || ""),
       footer: pick(emp && emp.pdfFooter, st.pdfFooter || ""),
-      employerName: emp ? (emp.exportName || emp.name) : ""
+      employerName: emp ? employerExportLabel(emp) : ""
     };
   }
 
@@ -2258,7 +2704,7 @@
     var h = '<div class="pd-print t-' + esc(sty.template) + '" style="--pd-accent:' + esc(sty.accent) + '">';
     h += "<h1><span>" + esc(info.title) + "</span></h1>";
     if (info.subtitle) h += '<p class="pd-sub">' + esc(info.subtitle) + "</p>";
-    if (d.from && d.to) h += "<p>" + esc(S("report_period", "Obdobie:")) + " " + esc(d.from.toLocaleDateString() + " – " + d.to.toLocaleDateString()) + "</p>";
+    if (d.from && d.to) h += "<p>" + esc(S("report_period", "Obdobie:")) + " " + esc(d.from.toLocaleDateString(PDI18n.current()) + " – " + d.to.toLocaleDateString(PDI18n.current())) + "</p>";
     if (info.user) h += "<p>" + esc(S("report_user", "Používateľ:")) + " " + esc(info.user) + "</p>";
     if (info.employerName) h += "<p>" + esc(S("web_local_employer", "Zamestnávateľ")) + ": <b>" + esc(info.employerName) + "</b></p>";
     var sum = PDCalc.summarize(enr, d.rules, wm);
@@ -2304,7 +2750,7 @@
       if (showEarn) h += "<th>" + esc(S("report_earnings", "Zárobok")) + "</th>";
       h += "</tr></thead><tbody>";
       enr.forEach(function (sh) {
-        var net = PDCalc.netDuration(sh.startMs, sh.endMs, d.rules.get(sh.employerId || 0), sh.breakMinutes,
+        var net = PDCalc.netDuration(sh.startMs, sh.endMs, PDCalc.lunchRuleFor(d.rules, sh.employerId || 0, sh.lunchMode || 0), sh.breakMinutes,
           sh.segments.map(function (sg) { return { startMs: sg.startMs, endMs: sg.endMs }; }), !!wm[sh.employerId || 0]);
         var brk = PDCalc.totalBreak(sh.startMs, sh.endMs, d.rules.get(sh.employerId || 0), sh.breakMinutes,
           sh.segments.map(function (sg) { return { startMs: sg.startMs, endMs: sg.endMs }; }), !!wm[sh.employerId || 0]);
@@ -2323,7 +2769,7 @@
         if (showTags) { h += cell(shiftTagLabel(sh)); first = false; }
         if (cols.indexOf("notes") >= 0) { h += cell(sh.notes); first = false; }
         if (showPos) { h += cell(sh.latitude != null ? PDCalc.coordinates(sh.latitude, sh.longitude) : ""); first = false; }
-        if (showEmp) { var e2 = employerOf(sh.employerId); h += cell(e2 ? (e2.exportName || e2.name) : ""); first = false; }
+        if (showEmp) { var e2 = employerOf(sh.employerId); h += cell(employerExportLabel(e2)); first = false; }
         if (showEarn) {
           var eo = PDCalc.earningsOfShift(sh, d.rules, lunchWindow(), employersById(), earningsOpts(), wm);
           h += cell(PDCalc.money(eo.gross));
@@ -2401,7 +2847,7 @@
     var NL = "\r\n";
     function q(v) { return csvCell(v); }
     sb += q(S("summary_title", "Súhrn")) + NL;
-    if (d.from && d.to) sb += q(S("web_period", "Obdobie")) + "," + q(d.from.toLocaleDateString() + " – " + d.to.toLocaleDateString()) + NL;
+    if (d.from && d.to) sb += q(S("web_period", "Obdobie")) + "," + q(d.from.toLocaleDateString(PDI18n.current()) + " – " + d.to.toLocaleDateString(PDI18n.current())) + NL;
     var sum = PDCalc.summarize(enr, d.rules, d.wm);
     sb += q(S("web_worked", "Odpracované")) + "," + PDCalc.durationCsv(sum.netMinutes, tf) + NL;
     if (showShiftCount) sb += q(S("web_stat_shifts", "Zmeny")) + "," + sum.shiftCount + NL;
@@ -2412,7 +2858,7 @@
     }
     if (ui.empFilterSum) {
       var ef = employerOf(ui.empFilterSum);
-      sb += q(S("web_local_employer", "Zamestnávateľ")) + "," + q(ef ? (ef.exportName || ef.name) : "") + NL;
+      sb += q(S("web_local_employer", "Zamestnávateľ")) + "," + q(employerExportLabel(ef)) + NL;
     }
     sb += NL;
     var head = [];
@@ -2430,7 +2876,7 @@
     sb += head.join(",") + NL;
     enr.forEach(function (sh) {
       var row = [];
-      var net = PDCalc.netDuration(sh.startMs, sh.endMs, d.rules.get(sh.employerId || 0), sh.breakMinutes,
+      var net = PDCalc.netDuration(sh.startMs, sh.endMs, PDCalc.lunchRuleFor(d.rules, sh.employerId || 0, sh.lunchMode || 0), sh.breakMinutes,
         sh.segments.map(function (sg) { return { startMs: sg.startMs, endMs: sg.endMs }; }), !!d.wm[sh.employerId || 0]);
       var brk = PDCalc.totalBreak(sh.startMs, sh.endMs, d.rules.get(sh.employerId || 0), sh.breakMinutes,
         sh.segments.map(function (sg) { return { startMs: sg.startMs, endMs: sg.endMs }; }), !!d.wm[sh.employerId || 0]);
@@ -2440,7 +2886,7 @@
       if (cols.indexOf("to") >= 0) row.push(q(hhmm(sh.endMs)));
       // Trvanie bez úvodzoviek (číslo pre tabuľky), desatinná bodka!
       if (cols.indexOf("duration") >= 0) row.push(PDCalc.durationCsv(net, tf));
-      if (cols.indexOf("break") >= 0) row.push(q(brk > 0 ? PDCalc.durationCsv(brk, tf) : ""));
+      if (cols.indexOf("break") >= 0 && withBreakCol) row.push(q(brk > 0 ? PDCalc.durationCsv(brk, tf) : ""));
       if (cols.indexOf("segments") >= 0 && withSeg) {
         row.push(q(sh.segments.length ? segmentDetailText(sh) : ""));
       }
@@ -2449,7 +2895,7 @@
       if (withPos) row.push(q((sh.latitude != null && sh.longitude != null) ? (sh.latitude + "," + sh.longitude) : ""));
       if (withEmp) {
         var e2 = employerOf(sh.employerId);
-        row.push(q(e2 ? (e2.exportName || e2.name) : ""));
+        row.push(q(employerExportLabel(e2)));
       }
       if (withEarn) {
         var eo = PDCalc.earningsOfShift(sh, d.rules, lunchWindow(), employersById(), earningsOpts(), d.wm);
@@ -2472,7 +2918,7 @@
     var enr = enrichAll(d.list);
     var lines = [];
     lines.push(S("app_name", "Pracovná doba") + " — " + S("summary_title", "Súhrn"));
-    if (d.from && d.to) lines.push(d.from.toLocaleDateString() + " – " + d.to.toLocaleDateString());
+    if (d.from && d.to) lines.push(d.from.toLocaleDateString(PDI18n.current()) + " – " + d.to.toLocaleDateString(PDI18n.current()));
     var sum = PDCalc.summarize(enr, d.rules, d.wm);
     var tft = state.settings.timeFormat === "hours_minutes" ? "hours_minutes" : "decimal";
     lines.push(S("web_worked", "") + ": " + fmtDur(sum.netMinutes, tft) + " · " + S("web_stat_shifts", "") + ": " + sum.shiftCount + " · " + S("web_lunches", "") + ": " + sum.lunchBreakCount);
@@ -2487,7 +2933,11 @@
   function exportJson() {
     state.settings.lastExportAt = Date.now();
     saveState();
-    download("pracovnadoba-pwa-" + isoDate(new Date()) + ".json", JSON.stringify(state, null, 2), "application/json");
+    // Hash PIN-u do zálohy nepatrí: offline by sa z neho PIN dal zlomiť
+    // (aj PBKDF2 je pri krátkom PIN-e rýchly). Obnovení importom = bez zámku.
+    var copy = JSON.parse(JSON.stringify(state));
+    if (copy.lock) copy.lock.hash = null;
+    download("pracovnadoba-pwa-" + isoDate(new Date()) + ".json", JSON.stringify(copy, null, 2), "application/json");
     toast(S("web_local_saved", "Uložené"));
   }
 
@@ -2495,7 +2945,7 @@
     var d = summaryShifts();
     var enr = enrichAll(d.list);
     var sum = PDCalc.summarize(enr, d.rules, d.wm);
-    var text = S("app_name", "Pracovná doba") + " " + (d.from ? d.from.toLocaleDateString() + "–" + d.to.toLocaleDateString() : "") +
+    var text = S("app_name", "Pracovná doba") + " " + (d.from ? d.from.toLocaleDateString(PDI18n.current()) + "–" + d.to.toLocaleDateString(PDI18n.current()) : "") +
       ": " + fmtDur(sum.netMinutes, "decimal") + ", " + sum.shiftCount + "×";
     if (navigator.share) {
       navigator.share({ title: S("app_name", ""), text: text }).catch(function () {
@@ -2918,7 +3368,7 @@
       '<p class="hint">' + esc(S("rounding_hint", "")) + "</p>" +
       '<label class="check"><input type="checkbox" id="pd-deduct"' + (st.deductLunch ? " checked" : "") + "> " + esc(S("web_deduct_lunch", "Odpočítavať obed")) + "</label>" +
       '<div class="grid2"><label class="field"><span>' + esc(S("web_lunch_after_hours", "Obed po hodinách")) + '</span><input type="text" inputmode="decimal" id="pd-after" value="' + esc(st.lunchAfterHours) + '"></label>' +
-      '<label class="field"><span>' + esc(S("lunch_window_section", "Obedové okno")) + '</span><div class="row" style="margin:0"><input type="time" id="pd-win-from" value="' + pad(Math.floor((st.lunchWindowStart || 660) / 60)) + ":" + pad((st.lunchWindowStart || 660) % 60) + '"><input type="time" id="pd-win-to" value="' + pad(Math.floor((st.lunchWindowEnd || 840) / 60)) + ":" + pad((st.lunchWindowEnd || 840) % 60) + '"></div></label></div>' +
+      '<label class="field"><span>' + esc(S("lunch_window_section", "Obedové okno")) + '</span><div class="row" style="margin:0"><input type="time" id="pd-win-from" value="' + pad(Math.floor((st.lunchWindowStart == null ? 660 : st.lunchWindowStart) / 60)) + ":" + pad((st.lunchWindowStart == null ? 660 : st.lunchWindowStart) % 60) + '"><input type="time" id="pd-win-to" value="' + pad(Math.floor((st.lunchWindowEnd == null ? 840 : st.lunchWindowEnd) / 60)) + ":" + pad((st.lunchWindowEnd == null ? 840 : st.lunchWindowEnd) % 60) + '"></div></label></div>' +
       '<p class="hint">' + esc(S("lunch_window_hint", "")) + "</p>" +
       '<label class="check"><input type="checkbox" id="pd-wall"' + (st.wallTime ? " checked" : "") + "> " + esc(S("wall_time_label", "Bez zmeny pásma")) + "</label>" +
       '<p class="hint">' + esc(S("wall_time_hint", "")) + "</p>" +
@@ -2977,8 +3427,8 @@
       '<label class="field"><span>' + esc(S("web_earn_saturday", "Sobota")) + ' %</span><input type="text" inputmode="decimal" id="pd-earn-sat" value="' + esc(e.saturdayPct || 0) + '"></label>' +
       '<label class="field"><span>' + esc(S("web_earn_sunday", "Nedeľa")) + ' %</span><input type="text" inputmode="decimal" id="pd-earn-sun" value="' + esc(e.sundayPct || 0) + '"></label>' +
       '<label class="field"><span>' + esc(S("web_earn_night", "Noc")) + ' %</span><input type="text" inputmode="decimal" id="pd-earn-night" value="' + esc(e.nightPct || 0) + '"></label>' +
-      '<label class="field"><span>' + esc(S("web_earn_night_from", "Noc od")) + '</span><input type="text" inputmode="decimal" id="pd-earn-nfrom" value="' + esc(e.nightFrom || 22) + '"></label>' +
-      '<label class="field"><span>' + esc(S("web_earn_night_to", "Noc do")) + '</span><input type="text" inputmode="decimal" id="pd-earn-nto" value="' + esc(e.nightTo || 6) + '"></label></div>' +
+      '<label class="field"><span>' + esc(S("web_earn_night_from", "Noc od")) + '</span><input type="text" inputmode="decimal" id="pd-earn-nfrom" value="' + esc(e.nightFrom == null ? 22 : e.nightFrom) + '"></label>' +
+      '<label class="field"><span>' + esc(S("web_earn_night_to", "Noc do")) + '</span><input type="text" inputmode="decimal" id="pd-earn-nto" value="' + esc(e.nightTo == null ? 6 : e.nightTo) + '"></label></div>' +
       '<p class="hint">' + esc(S("earnings_surcharge_base_hint", "")) + " " + esc(S("web_set_hint_earn_pct", "")) + "</p></div>") +
       '<div class="grid2"><label class="field"><span>' + esc(S("earnings_tax_mode", "Daň")) + '</span><select id="pd-earn-taxm"><option value="flat"' + (e.taxMode !== "progressive" ? " selected" : "") + ">" + esc(S("earnings_tax_flat", "Rovná")) + '</option><option value="progressive"' + (e.taxMode === "progressive" ? " selected" : "") + ">" + esc(S("earnings_tax_progressive", "Progresívna")) + "</option></select></label>" +
       '<label class="field"><span>' + esc(S("web_earn_flat", "")) + '</span><input type="text" inputmode="decimal" id="pd-earn-flat" value="' + esc(e.flatRate || 0) + '"></label>' +
@@ -3031,8 +3481,8 @@
       '<p class="hint">' + esc(S("web_set_hint_lock", "")) + "</p>" +
       (state.lock.enabled
         ? '<button class="btn outline small" id="pd-lock-remove" type="button">' + esc(S("web_local_lock_remove", "")) + "</button>"
-        : '<div class="row"><input type="password" inputmode="numeric" id="pd-lock-new" placeholder="' + esc(S("lock_new_pin", "")) + '">' +
-          '<input type="password" inputmode="numeric" id="pd-lock-confirm" placeholder="' + esc(S("lock_confirm_secret", "")) + '">' +
+        : '<div class="row"><input type="password" inputmode="numeric" id="pd-lock-new" maxlength="64" placeholder="' + esc(S("lock_new_pin", "")) + '">' +
+          '<input type="password" inputmode="numeric" id="pd-lock-confirm" maxlength="64" placeholder="' + esc(S("lock_confirm_secret", "")) + '">' +
           '<button class="btn outline small" id="pd-lock-set" type="button">' + esc(S("web_local_lock_set", "")) + "</button></div>") + setClose();
     var remindSel = Number(st.backupRemindDays);
     if (!isFinite(remindSel) || remindSel < 0) remindSel = 7;
@@ -3268,14 +3718,14 @@
     if (ls) ls.addEventListener("click", function () {
       // Bez crypto.subtle (plain HTTP) je „SHA-256“ len triviálny 32-bit hash —
       // PIN by bol zo súboru zálohy spätne odvoditeľný. Skôr ho odmietni.
-      if (!(window.crypto && crypto.subtle && crypto.subtle.digest)) {
+      if (!(window.crypto && crypto.subtle && crypto.subtle.deriveBits)) {
         toast(S("web_lock_no_https", "PIN vyžaduje zabezpečený kontext (HTTPS alebo localhost)."));
         return;
       }
       var a = $("pd-lock-new").value || "", b = $("pd-lock-confirm").value || "";
-      if (a.length < 4 || a !== b) { toast(S("lock_mismatch", "")); return; }
+      if (a.length < 4 || a.length > 64 || a !== b) { toast(S("lock_mismatch", "")); return; }
       collectGeneralSilent(); collectEarnSilent();
-      sha256(a).then(function (h) { state.lock = { enabled: true, hash: h }; return saveState(); }).then(function () { render(); });
+      hashPin(a).then(function (h) { state.lock = { enabled: true, hash: h }; return saveState(); }).then(function () { render(); });
     });
     if (lr) lr.addEventListener("click", function () {
       collectGeneralSilent(); collectEarnSilent();
@@ -3307,8 +3757,10 @@
     if (cl) cl.addEventListener("click", function () {
       if (!window.confirm(S("web_local_clear_confirm", ""))) return;
       state = defaultState();
-      // lastGoodSnapshot sa nechá — backup/v1 tak drží stav pred vymazaním
-      // (rozbitý hlavný zápis ho neobnoví, ale k obsahu sa dá vrátiť obnovením).
+      // Vymazanie je vymazanie: predčistiť snapshot, inak saveState zapíše
+      // predvymazacový stav späť do backup/v1 a neskoršie poškodenie ho
+      // ticho vráti — teda dáta, ktoré používateľ výslovne zmazal.
+      lastGoodSnapshot = null;
       mapCache = null;
       PDStore.clear().catch(function () {}).then(function () { return saveState(); }).then(render);
     });
@@ -3429,9 +3881,9 @@
     if (on && !on.checked) { wizard.lockOn = false; wizardComplete(); return; }
     var a = document.getElementById("pd-wz-pin"), b = document.getElementById("pd-wz-pin2");
     if (a && a.value) {
-      if (!(window.crypto && crypto.subtle && crypto.subtle.digest)) { toast(S("web_lock_no_https", "PIN vyžaduje zabezpečený kontext (HTTPS alebo localhost).")); return; }
-      if (a.value.length < 4 || a.value !== (b ? b.value : "")) { toast(S("lock_mismatch", "")); return; }
-      sha256(a.value).then(function (h) { state.lock = { enabled: true, hash: h }; wizardComplete(); });
+      if (!(window.crypto && crypto.subtle && crypto.subtle.deriveBits)) { toast(S("web_lock_no_https", "PIN vyžaduje zabezpečený kontext (HTTPS alebo localhost).")); return; }
+      if (a.value.length < 4 || a.value.length > 64 || a.value !== (b ? b.value : "")) { toast(S("lock_mismatch", "")); return; }
+      hashPin(a.value).then(function (h) { state.lock = { enabled: true, hash: h }; wizardComplete(); });
       return;
     }
     if (wizard.lockOn) { toast(S("lock_mismatch", "")); return; }
@@ -3502,7 +3954,7 @@
         '<label class="field"><span>' + esc(S("web_lunch_after_hours", "Obed po hodinách")) + '</span><input type="text" inputmode="decimal" id="pd-wz-after" value="' + esc(st.lunchAfterHours) + '"></label>';
     }
     // Krok 4: zámok (bez crypto.subtle sa PIN nedá bezpečne nastaviť).
-    if (!(window.crypto && crypto.subtle && crypto.subtle.digest)) {
+    if (!(window.crypto && crypto.subtle && crypto.subtle.deriveBits)) {
       return '<p class="hint">' + esc(S("web_lock_no_https", "PIN vyžaduje zabezpečený kontext (HTTPS alebo localhost).")) + "</p>";
     }
     // Políčko rozhoduje: bez neho kroku len prejde (užívateľ, ktorý zámok
@@ -3512,8 +3964,8 @@
       esc(S("web_wizard_lock_enable", "Zapnúť zámok aplikácie")) + "</label>";
     if (!wizard.lockOn) return h + '<p class="hint">' + esc(S("web_set_hint_lock", "")) + "</p>";
     return h + '<p class="hint">' + esc(S("web_set_hint_lock", "")) + "</p>" +
-      '<div class="row"><input type="password" inputmode="numeric" id="pd-wz-pin" autocomplete="new-password" placeholder="' + esc(S("lock_new_pin", "")) + '">' +
-      '<input type="password" inputmode="numeric" id="pd-wz-pin2" autocomplete="new-password" placeholder="' + esc(S("lock_confirm_secret", "")) + '"></div>';
+      '<div class="row"><input type="password" inputmode="numeric" id="pd-wz-pin" maxlength="64" autocomplete="new-password" placeholder="' + esc(S("lock_new_pin", "")) + '">' +
+      '<input type="password" inputmode="numeric" id="pd-wz-pin2" maxlength="64" autocomplete="new-password" placeholder="' + esc(S("lock_confirm_secret", "")) + '"></div>';
   }
   function wizardBindStep() {
     var w = wizard.wrap;
@@ -3899,17 +4351,22 @@
       // Druhá karta: IndexedDB je zdieľaná, každá karta drží vlastnú kópiu
       // stavu — bez tejto notifikácie by sa zmeny poticho prepisovali
       // (posledný zápis vyhrá). Zmeny v inej karte sa do tejto doľoadujú.
-      if (typeof BroadcastChannel !== "undefined" && !locked) {
+      if (typeof BroadcastChannel !== "undefined") {
         try {
           var bc = new BroadcastChannel("pd-pwa");
           bc.onmessage = function () {
             if (route.name === "nova" || route.name === "upravit") return; // rozpísaný editor sa neprepisuje
+            preserveFormState(); // nastavenia: nediskutovať rozpísané hodnoty
             loadState().then(function () { render(); });
           };
           var origSetState = PDStore.setState;
           PDStore.setState = function (s) {
-            try { bc.postMessage({ t: Date.now() }); } catch (e) {}
-            return origSetState.call(PDStore, s);
+            // Správa až po zápise — iná karta musí čítať už nový snapshot,
+            // nie predzápisovú kópiu (ktorú by potom prepísala späť).
+            return origSetState.call(PDStore, s).then(function (r) {
+              try { bc.postMessage({ t: Date.now() }); } catch (e) {}
+              return r;
+            });
           };
         } catch (e) {}
       }
@@ -3917,10 +4374,17 @@
       // re-render hneď po zmene dňa.
       var dayStamp = new Date().getDate();
       setInterval(function () {
-        var d2 = new Date().getDate();
+        var now2 = new Date();
+        var d2 = now2.getDate();
         if (d2 !== dayStamp) {
           dayStamp = d2;
-          ui.monthKey = PDCalc.ymKey(PDCalc.monthOf(new Date(), state.settings.monthStartDay || 1));
+          // Reset len keď používateľ sedel na dovtedy aktuálnom mesiaci —
+          // manuálne zvolený minulý mesiac cez polnoc nemizne.
+          var yesterday = new Date(now2.getFullYear(), now2.getMonth(), now2.getDate() - 1);
+          var prevKey = PDCalc.ymKey(PDCalc.monthOf(yesterday, state.settings.monthStartDay || 1));
+          if (ui.monthKey === prevKey) {
+            ui.monthKey = PDCalc.ymKey(PDCalc.monthOf(now2, state.settings.monthStartDay || 1));
+          }
           if (route.name === "prehlad") render();
         }
       }, 60000);

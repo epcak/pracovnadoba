@@ -4,7 +4,7 @@
  * https://<user>.github.io/<repo>/ aj na vlastnej doméne.
  * Verzia cache = APP_VERSION nižšie; bump pri vydaní.
  */
-var APP_VERSION = "1.5.1";
+var APP_VERSION = "1.5.2";
 var CACHE = "pd-pwa-pages-" + APP_VERSION;
 
 var PRECACHE = [
@@ -17,6 +17,7 @@ var PRECACHE = [
   "i18n.js",
   "theme.js",
   "app.js",
+  "qrcode.js",
   "pwa.js",
   "manifest.webmanifest",
   "offline.html",

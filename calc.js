@@ -19,8 +19,8 @@ var PDCalc = (function () {
     // Kotline) — NIE rozdiel epoch: epochový rozdiel by na deň zmeny času
     // posunul výsledok o hodinu (jarné posunie pod, jesenné nad).
     var s = new Date(start), e = new Date(end);
-    var a = Date.UTC(s.getFullYear(), s.getMonth(), s.getDate(), s.getHours(), s.getMinutes());
-    var b = Date.UTC(e.getFullYear(), e.getMonth(), e.getDate(), e.getHours(), e.getMinutes());
+    var a = Date.UTC(s.getFullYear(), s.getMonth(), s.getDate(), s.getHours(), s.getMinutes(), s.getSeconds(), s.getMilliseconds());
+    var b = Date.UTC(e.getFullYear(), e.getMonth(), e.getDate(), e.getHours(), e.getMinutes(), e.getSeconds(), e.getMilliseconds());
     return Math.max(0, Math.floor((b - a) / 60000));
   }
   function dur(start, end, wall) { return wall ? wallDurationMinutes(start, end) : durationMinutes(start, end); }
@@ -282,10 +282,9 @@ var PDCalc = (function () {
   }
 
   function overlapMinutes(window, segStart, segEnd) {
-    // window: {startMinutes, endMinutes}; segment môže ísť cez polnoc.
-    function overlapOne(s, e) { return Math.max(0, Math.min(e, window.endMinutes) - Math.max(s, window.startMinutes)); }
-    if (segEnd >= segStart) return overlapOne(segStart, segEnd);
-    return overlapOne(segStart, 1440) + overlapOne(0, segEnd);
+    // Parita s Kotlin LunchWindow.overlapMinutes: obyčajný clamp páru
+    // minút dňa (segment cez polnoc má segEnd < segStart → prekryv 0).
+    return Math.max(0, Math.min(segEnd, window.endMinutes) - Math.max(segStart, window.startMinutes));
   }
 
   // ---- MonthPeriods (začiatok mesiaca 1..28) ----
@@ -338,7 +337,10 @@ var PDCalc = (function () {
   }
   function money(amount) {
     var r = Math.round(amount * 100) / 100;
-    try { return r.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+    // Formát podľa zvoleného jazyka appky (i18n.js), nie prehliadača —
+    // calc.js beží aj samostatne (node testy), tam ostáva undefined.
+    var loc = (typeof PDI18n !== "undefined" && PDI18n && PDI18n.current) ? PDI18n.current() : undefined;
+    try { return r.toLocaleString(loc, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
     catch (e) { return r.toFixed(2); }
   }
   function moneyCsv(v) { return (Math.round(v * 100) / 100).toFixed(2); }
@@ -518,8 +520,11 @@ var PDCalc = (function () {
     for (var i = 0; i < parts.length; i++) {
       var fields = parts[i].trim().split(":");
       if (fields.length !== 2) return null;
-      var limit = parseFloat(fields[0].trim());
+      var numRe = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+      var limitText = fields[0].trim();
       var rateRaw = fields[1].trim().replace(/%\s*$/, "").trim();
+      if (!numRe.test(limitText) || !numRe.test(rateRaw)) return null;
+      var limit = parseFloat(limitText);
       var rate = parseFloat(rateRaw);
       if (!isFinite(limit) || !isFinite(rate) || limit <= 0 || rate < 0 || rate > 100) return null;
       brackets.push({ limit: limit, rate: rate });
