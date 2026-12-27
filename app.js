@@ -1579,7 +1579,7 @@
    * Dialóg šifrovaného odkazu: výber služby (zapamätaný), **povinný súhlas**
    * s odoslaním tretej strane (smeny sú osobné údaje) a vytvorenie —
    * šifrovanie aj upload sú async; tlačidlo počas behu blokuje. Hotový
-   * link ide cez [shareOut] (navigator.share/schránka).
+   * link ostáva v dialógu a ide cez [shareOut] (navigator.share/schránka).
    */
   function showPasteDialog(shared) {
     var expiresAt = Date.now() + LINK_TTL_DAYS * 86400000;
@@ -1626,12 +1626,33 @@
       create.disabled = true;
       createPasteLink(shared, chosenService())
         .then(function (link) {
-          close();
-          shareOut(link);
-          toast(S("share_paste_done", "Šifrovaný odkaz skopírovaný do schránky"));
+          // Odkaz ostáva viditeľný v dialógu (parita Android/desktop):
+          // upload trvá, takže transient activation pre navigator.share
+          // medzitým vyprší a Firefox/Android navyše `text` ignoruje —
+          // spoliehanie sa len na share/clipboard by odkaz zahodilo.
+          // Tlačidlá Zdieľať/Kopírovať majú vlastný čerstvý tap.
+          var card = wrap.querySelector(".pd-backup-card");
+          card.innerHTML = "<h3>" + esc(S("share_paste", "Šifrovaný odkaz (služba poznámok)")) + "</h3>" +
+            '<p class="hint">' + esc(F("share_paste_hint", [chosenService().label, expStr], "")) + "</p>" +
+            '<label class="field"><span>' + esc(S("share_paste", "")) + "</span>" +
+            '<textarea id="pd-paste-link" readonly rows="3">' + esc(link) + "</textarea></label>" +
+            '<div class="row end" style="margin-top:12px">' +
+            '<button class="btn text small" id="pd-paste-close2" type="button">' + esc(S("close", "Zavrieť")) + "</button>" +
+            '<button class="btn outline small" id="pd-paste-copy" type="button">' + esc(S("web_copy", "Kopírovať")) + "</button>" +
+            '<button class="btn small" id="pd-paste-share" type="button">' + esc(S("share", "Zdieľať")) + "</button></div>";
+          wrap.querySelector("#pd-paste-close2").addEventListener("click", close);
+          wrap.querySelector("#pd-paste-copy").addEventListener("click", function () {
+            var ta = wrap.querySelector("#pd-paste-link");
+            if (navigator.clipboard) {
+              navigator.clipboard.writeText(link).then(function () { toast(S("share_paste_done", "Šifrovaný odkaz skopírovaný do schránky")); })
+                .catch(function () { if (ta) { ta.focus(); ta.select(); } });
+            } else if (ta) { ta.focus(); ta.select(); }
+          });
+          wrap.querySelector("#pd-paste-share").addEventListener("click", function () { shareOut(link, link); });
+          shareOut(link, link);
         })
         .catch(function () {
-          close();
+          create.disabled = false;
           toast(S("share_paste_failed", "Odoslanie na službu sa nepodarilo."));
         });
     });
@@ -1760,15 +1781,28 @@
     wrap.addEventListener("click", function (ev) { if (ev.target === wrap) close(); });
     wrap.querySelector("#pd-qr-close").addEventListener("click", close);
   }
-  function shareOut(text) {
-    if (navigator.share) {
-      navigator.share({ title: S("app_name", "Pracovná doba"), text: text }).catch(function () {
-        if (navigator.clipboard) navigator.clipboard.writeText(text).then(function () { toast(S("share_text_shared", "Zdieľaný text skopírovaný do schránky")); }).catch(function () {});
-      });
-    } else if (navigator.clipboard) {
-      navigator.clipboard.writeText(text).then(function () { toast(S("share_text_shared", "Zdieľaný text skopírovaný do schránky")); })
-        .catch(function () { toast(S("web_local_error", "Chyba")); });
-    } else toast(text);
+  function shareOut(text, url) {
+    // Odkaz ide v `url`, nie len v `text`: Firefox/Android 156+ title/text
+    // pri navigator.share ignoruje a zdieľa len url (inak príde URL
+    // aktuálnej stránky bez frágmentu #k=/#zmeny=). Textové zdieľanie
+    // ostáva text-only.
+    var data = url ? { title: S("app_name", "Pracovná doba"), url: url }
+      : { title: S("app_name", "Pracovná doba"), text: text };
+    function copyFallback() {
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(text).then(function () { toast(S("share_text_shared", "Zdieľaný text skopírovaný do schránky")); })
+          .catch(function () { toast(S("web_local_error", "Chyba")); });
+      } else toast(text);
+    }
+    var canShare = true;
+    try { canShare = !navigator.canShare || navigator.canShare(data); } catch (e) { canShare = true; }
+    if (navigator.share && canShare) {
+      var shared;
+      try { shared = navigator.share(data); } catch (e) { copyFallback(); return; }
+      // Zrušenie hárku (AbortError) aj vypršaná aktivácia po async uploade
+      // skončia v schránke, aby vygenerovaný obsah používateľ nestratil.
+      Promise.resolve(shared).catch(function () { copyFallback(); });
+    } else copyFallback();
   }
   function shareShift(id) {
     var sh = state.shifts.find(function (s) { return String(s.id) === String(id); });
@@ -1796,7 +1830,8 @@
     });
     wrap.querySelector("#pd-sh-link").addEventListener("click", function () {
       close();
-      shareOut(buildOfflineLink(shared));
+      var link = buildOfflineLink(shared);
+      shareOut(link, link);
     });
     wrap.querySelector("#pd-sh-paste").addEventListener("click", function () {
       close();
