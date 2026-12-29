@@ -231,17 +231,17 @@
   }
   // Verzia appky (musí sedieť s APP_VERSION v sw.js). Čo je nového sa ukáže
   // raz po aktualizácii (porovnáva sa cez localStorage, pozri showWhatsNew).
-  var APP_VERSION = "1.6";
+  var APP_VERSION = "1.6.1";
   var WHATS_NEW = [
-    { version: "1.6", keys: ["whatsnew_1_4_ui_mode"] },
+    { version: "1.6.1", keys: ["whatsnew_1_4_ui_mode"] },
     { version: "1.5.2", keys: ["web_whatsnew_152_link", "web_whatsnew_152_paste"] },
     { version: "1.5.1", keys: ["web_whatsnew_151_apk", "web_whatsnew_151_pdf", "web_whatsnew_151_earnings"] },
     { version: "1.5.0", keys: ["web_whatsnew_150_material", "web_whatsnew_150_person_filter", "web_whatsnew_150_person_summary", "web_whatsnew_150_lunch_manual"] },
     { version: "1.4.1", keys: ["web_whatsnew_141_lock", "web_whatsnew_141_lunch"] },
     { version: "1.4.0", keys: ["web_whatsnew_140_import", "web_whatsnew_140_update"] }
   ];
-  var ui = { monthKey: null, calendarDay: "", sumFrom: "", sumTo: "", empFilter: "", tagFilter: "", empFilterSum: "", tagFilterSum: "",
-    personFilter: "", personFilterSum: "",
+  var ui = { monthKey: null, calendarDay: "", sumFrom: "", sumTo: "", empFilter: "", tagFilter: "", empFilterSum: "", tagFilterSum: [],
+    personFilter: "", personFilterSum: [],
     showArchivedTags: false, editingTag: null, editingEmployer: null, editingPerson: null,
     editor: null, cleanupDate: "", cleanupPreview: null, listLimit: 30, sumLimit: 30,
     shareImport: null, storage: null, settingsSearch: "",
@@ -2107,9 +2107,12 @@
   function shareShift(id) {
     var sh = state.shifts.find(function (s) { return String(s.id) === String(id); });
     if (!sh) return;
-    var shared = [sharedShiftOf(sh)];
-    // Menu zdieľania: text (navigator.share/schránka), odkaz bez účtu a
-    // QR kód — QR ako voľba, nie samostatné tlačidlo pri zmeni.
+    showShareMenu([sharedShiftOf(sh)]);
+  }
+  // Menu zdieľania balíka — rovnaké pre jednu zmenu aj celé obdobie:
+  // text (navigator.share/schránka), odkaz bez účtu, šifrovaný odkaz a
+  // QR kód — QR ako voľba, nie samostatné tlačidlo pri zmene.
+  function showShareMenu(shared) {
     var wrap = document.createElement("div");
     wrap.className = "pd-backup-overlay";
     wrap.innerHTML = '<div class="pd-backup-card" role="dialog" aria-modal="true" aria-label="' + esc(S("share_title", "Zdieľanie")) + '">' +
@@ -2733,29 +2736,46 @@
     }
     return { from: from, to: to };
   }
+  // Súhrnové filtre značiek a osôb: výber viacerých (ako Android —
+  // prázdny výber = všetko, smena sedí, keď má aspoň jednu zvolenú
+  // značku/osobu). Staršia hodnota (jednotlivé id) sa berie ako jednočlenný výber.
+  function sumFilterIds(v) {
+    if (Array.isArray(v)) return v.map(String).filter(function (x) { return x !== ""; });
+    return (v === "" || v == null) ? [] : [String(v)];
+  }
+  function sumFilterToggle(v, id) {
+    var a = sumFilterIds(v), sid = String(id);
+    return a.indexOf(sid) >= 0 ? a.filter(function (x) { return x !== sid; }) : a.concat([sid]);
+  }
   function summaryShifts() {
     var r = summaryRange();
-    if (!r) return { list: [], from: null, to: null, rules: lunchRules(), wm: wallMap(), people: {} };
+    if (!r) return { list: [], from: null, to: null, rules: lunchRules(), wm: wallMap(), people: {}, tagOptions: [] };
     var rules = lunchRules(), wm = wallMap();
     var list = state.shifts.filter(function (s) { return s.startMs >= r.from.getTime() && s.startMs <= r.to.getTime(); });
     if (ui.empFilterSum) list = list.filter(function (s) {
       var eid = (s.employerId == null ? 0 : s.employerId);
       return String(eid) === String(ui.empFilterSum);
     });
-    if (ui.tagFilterSum) list = list.filter(function (s) {
-      var ids = shiftTagIds(s).map(String);
-      return ids.indexOf(String(ui.tagFilterSum)) >= 0;
+    // Možnosti filtrov (značky a osoby v období) sa počítajú PRED filtrami
+    // značiek/osôb — inak by zvolený štítok schoval ostatné možnosti
+    // (rovnako ako Android filterTags/filterPeople z rozsahu zmien).
+    var sumPeople = {}, sumTags = {};
+    list.forEach(function (s) {
+      (s.personIds || []).forEach(function (id) { sumPeople[String(id)] = 1; });
+      shiftTagIds(s).forEach(function (id) { sumTags[String(id)] = 1; });
     });
-    // Osoby prítomné v období (pre výber filtra) — PRED filtrom osoby, inak by
-    // aktívny filter schoval ostatné osoby z ponuky.
-    var sumPeople = {};
-    list.forEach(function (s) { (s.personIds || []).forEach(function (id) { sumPeople[String(id)] = 1; }); });
-    if (ui.personFilterSum) list = list.filter(function (s) {
+    var selTags = sumFilterIds(ui.tagFilterSum);
+    if (selTags.length) list = list.filter(function (s) {
+      var ids = shiftTagIds(s).map(String);
+      return ids.some(function (id) { return selTags.indexOf(id) >= 0; });
+    });
+    var selPeople = sumFilterIds(ui.personFilterSum);
+    if (selPeople.length) list = list.filter(function (s) {
       var ids = (s.personIds || []).map(String);
-      return ids.indexOf(String(ui.personFilterSum)) >= 0;
+      return ids.some(function (id) { return selPeople.indexOf(id) >= 0; });
     });
     list.sort(function (a, b) { return b.startMs - a.startMs; });
-    return { list: list, from: r.from, to: r.to, rules: rules, wm: wm, people: sumPeople };
+    return { list: list, from: r.from, to: r.to, rules: rules, wm: wm, people: sumPeople, tagOptions: Object.keys(sumTags) };
   }
 
   function viewSuhrn() {
@@ -2773,18 +2793,31 @@
         '<option value="0"' + (ui.empFilterSum === "0" ? " selected" : "") + ">" + esc(S("web_local_none", "žiadny")) + "</option>" +
         state.employers.map(function (e) { return '<option value="' + esc(e.id) + '"' + (String(ui.empFilterSum) === String(e.id) ? " selected" : "") + ">" + esc(e.name) + "</option>"; }).join("") + "</select></label>";
     }
-    if (state.tags.length) {
-      html += '<label class="field"><span>' + esc(S("web_tag", "Značka")) + '</span><select id="pd-sum-tag"><option value="">' + esc(S("web_all_shifts", "Všetky")) + "</option>" +
-        state.tags.map(function (t) { return '<option value="' + esc(t.id) + '"' + (String(ui.tagFilterSum) === String(t.id) ? " selected" : "") + ">" + esc(t.name) + "</option>"; }).join("") + "</select></label>";
+    // Filter značiek: štítky (výber viacerých, prázdny = všetky) — značky
+    // prítomné v období pred filtrom, zoradené podľa názvu (ako Android).
+    var selTagsNow = sumFilterIds(ui.tagFilterSum);
+    var tbSum = tagsById();
+    var sumTagList = (d.tagOptions || []).map(function (k) { return tbSum[k]; })
+      .filter(Boolean)
+      .sort(function (a, b) { return String(a.name).localeCompare(String(b.name), undefined, { sensitivity: "base" }); });
+    if (sumTagList.length || selTagsNow.length) {
+      html += '<label class="field"><span>' + esc(S("tags", "Značky")) + '</span><div class="chips">' +
+        sumTagList.map(function (t) {
+          return '<button class="chip' + (selTagsNow.indexOf(String(t.id)) >= 0 ? " on" : "") + '" type="button" data-sum-tag="' + esc(t.id) + '">' + esc(t.name) + "</button>";
+        }).join("") + "</div></label>";
     }
-    // Filter podľa osoby — osoby prítomné v období (podľa názvu).
+    // Filter podľa osôb: štítky (výber viacerých, prázdny = všetky osoby).
     var pbSum = personsById();
     var sumPeopleList = Object.keys(d.people || {}).map(function (k) { return pbSum[k]; })
       .filter(Boolean)
       .sort(function (a, b) { return String(a.name).localeCompare(String(b.name), undefined, { sensitivity: "base" }); });
-    if (!uiHidden("person_filter") && sumPeopleList.length) {
-      html += '<label class="field"><span>' + esc(S("people", "Osoby")) + '</span><select id="pd-sum-person"><option value="">' + esc(S("person_all", "Všetky osoby")) + "</option>" +
-        sumPeopleList.map(function (p) { return '<option value="' + esc(p.id) + '"' + (String(ui.personFilterSum) === String(p.id) ? " selected" : "") + ">" + esc(p.name) + "</option>"; }).join("") + "</select></label>";
+    var selPeopleNow = sumFilterIds(ui.personFilterSum);
+    if (!uiHidden("person_filter") && (sumPeopleList.length || selPeopleNow.length)) {
+      html += '<label class="field"><span>' + esc(S("people", "Osoby")) + '</span><div class="chips">' +
+        '<button class="chip' + (!selPeopleNow.length ? " on" : "") + '" type="button" data-sum-person-all="1">' + esc(S("person_all", "Všetky osoby")) + "</button>" +
+        sumPeopleList.map(function (p) {
+          return '<button class="chip' + (selPeopleNow.indexOf(String(p.id)) >= 0 ? " on" : "") + '" type="button" data-sum-person="' + esc(p.id) + '">' + esc(p.name) + "</button>";
+        }).join("") + "</div></label>";
     }
     if (!d.list.length) html += '<p class="hint">' + esc(S("web_range_empty", S("empty_range", "V danom období nie sú žiadne zmeny"))) + "</p>";
     else {
@@ -2798,7 +2831,7 @@
       var daily = dailyChartHtml(d.from, d.to, d.list, tf);
       if (daily) html += "<h3>" + esc(S("web_chart_daily", "Hodiny po dňoch")) + "</h3>" + daily;
       // Tag súhrn (vždy, ako server: pri filtri aj neseparované).
-      var onlySep = !ui.tagFilterSum;
+      var onlySep = !selTagsNow.length;
       var byTag = PDCalc.summarizeByTag(enr, d.rules, lunchWindow(), onlySep, d.wm);
       if (byTag.length) {
         html += "<h3>" + esc(S("web_tag", "Značka")) + " — " + esc(S("summary_title", "Súhrn")) + "</h3>";
@@ -3142,7 +3175,7 @@
       });
       h += "</tbody></table>";
     }
-    var onlySep = !ui.tagFilterSum;
+    var onlySep = !sumFilterIds(ui.tagFilterSum).length;
     var byTag = PDCalc.summarizeByTag(enr, d.rules, lunchWindow(), onlySep, wm);
     if (byTag.length) {
       h += "<h2>" + esc(S("report_tag_summary", "Súhrn podľa značiek:")) + "</h2>";
@@ -3267,7 +3300,7 @@
       }
       sb += row.join(",") + NL;
     });
-    var byTag = PDCalc.summarizeByTag(enr, d.rules, lunchWindow(), !ui.tagFilterSum, d.wm);
+    var byTag = PDCalc.summarizeByTag(enr, d.rules, lunchWindow(), !sumFilterIds(ui.tagFilterSum).length, d.wm);
     if (byTag.length) {
       sb += NL + q(S("web_tag", "Značky") + " — " + S("summary_title", "Súhrn")) + NL;
       byTag.forEach(function (x) {
@@ -3305,21 +3338,13 @@
     toast(S("web_local_saved", "Uložené"));
   }
 
+  // Zdieľanie obdobia funguje ako zdieľanie jednotlivej zmeny: rovnaké
+  // menu (text / odkaz bez účtu / šifrovaný odkaz), balík nesie všetky
+  // smeny aktuálne zobrazeného (filtrovaného) obdobia.
   function sharePeriod() {
     var d = summaryShifts();
-    var enr = enrichAll(d.list);
-    var sum = PDCalc.summarize(enr, d.rules, d.wm);
-    var text = S("app_name", "Pracovná doba") + " " + (d.from ? d.from.toLocaleDateString(PDI18n.current()) + "–" + d.to.toLocaleDateString(PDI18n.current()) : "") +
-      ": " + fmtDur(sum.netMinutes, "decimal") + ", " + sum.shiftCount + "×";
-    if (navigator.share) {
-      navigator.share({ title: S("app_name", "Pracovná doba"), text: text }).catch(function () {
-        // Zdieľanie zrušené/zlyhalo → schránka ako fallback (bez tlačidla by
-        // používateľ stratil vygenerovaný text).
-        if (navigator.clipboard) navigator.clipboard.writeText(text).then(function () { toast(S("web_copied", "Skopírované")); }).catch(function () {});
-      });
-    }
-    else if (navigator.clipboard) navigator.clipboard.writeText(text).then(function () { toast(S("web_copied", "Skopírované")); }).catch(function () { toast(S("web_local_error", "Chyba")); });
-    else toast(text);
+    if (!d.list.length) { toast(S("web_range_empty", S("empty_range", "V danom období nie sú žiadne zmeny"))); return; }
+    showShareMenu(d.list.map(sharedShiftOf));
   }
 
   function bindSuhrn() {
@@ -3340,10 +3365,15 @@
     });
     var se = $("pd-sum-emp");
     if (se) se.addEventListener("change", function () { ui.empFilterSum = se.value; ui.sumLimit = 30; render(); });
-    var st = $("pd-sum-tag");
-    if (st) st.addEventListener("change", function () { ui.tagFilterSum = st.value; ui.sumLimit = 30; render(); });
-    var sp = $("pd-sum-person");
-    if (sp) sp.addEventListener("change", function () { ui.personFilterSum = sp.value; ui.sumLimit = 30; render(); });
+    document.querySelectorAll("[data-sum-tag]").forEach(function (b) {
+      b.addEventListener("click", function () { ui.tagFilterSum = sumFilterToggle(ui.tagFilterSum, b.getAttribute("data-sum-tag")); ui.sumLimit = 30; render(); });
+    });
+    document.querySelectorAll("[data-sum-person]").forEach(function (b) {
+      b.addEventListener("click", function () { ui.personFilterSum = sumFilterToggle(ui.personFilterSum, b.getAttribute("data-sum-person")); ui.sumLimit = 30; render(); });
+    });
+    document.querySelectorAll("[data-sum-person-all]").forEach(function (b) {
+      b.addEventListener("click", function () { ui.personFilterSum = []; ui.sumLimit = 30; render(); });
+    });
     $("pd-exp-csv").addEventListener("click", exportCsv);
     $("pd-exp-txt").addEventListener("click", exportTxt);
     $("pd-exp-json").addEventListener("click", exportJson);
@@ -3495,7 +3525,7 @@
         // Aktívny filter po zmazanej značke zmyť — inak by mesiac tiho zostal
         // prázdny bez viditeľného spôsobu resetu.
         if (String(ui.tagFilter) === String(id)) ui.tagFilter = "";
-        if (String(ui.tagFilterSum) === String(id)) ui.tagFilterSum = "";
+        ui.tagFilterSum = sumFilterIds(ui.tagFilterSum).filter(function (x) { return x !== String(id); });
         state.shifts.forEach(function (s) {
           s.tagIds = (s.tagIds || []).filter(function (x) { return String(x) !== String(id); });
           (s.segments || []).forEach(function (sg) { sg.tagIds = (sg.tagIds || []).filter(function (x) { return String(x) !== String(id); }); });
@@ -3748,7 +3778,7 @@
         state.shifts.forEach(function (s) { s.personIds = (s.personIds || []).filter(function (x) { return String(x) !== String(id); }); });
         // Aktívny filter podľa zmazanej osoby by inak schoval všetky zmeny.
         if (String(ui.personFilter) === String(id)) ui.personFilter = "";
-        if (String(ui.personFilterSum) === String(id)) ui.personFilterSum = "";
+        ui.personFilterSum = sumFilterIds(ui.personFilterSum).filter(function (x) { return x !== String(id); });
         saveState().then(render);
       });
     });
