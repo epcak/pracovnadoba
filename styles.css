@@ -141,6 +141,27 @@ table.rep th{color:var(--muted);font-weight:600;font-size:.78rem}
 .kv{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px dashed var(--line);font-size:.9rem}
 .kv:last-child{border-bottom:none}
 
+/* Kalendár prehľadu: 7-stĺpcová mriežka, deň = tlačidlo s bodkami farieb
+ * zamestnávateľov; prázdne bunky mimo mesiaca len držia miesto. */
+.pd-cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:8px}
+.pd-cal-dow{text-align:center;color:var(--muted);font-size:.75rem;font-weight:600;padding:4px 0}
+.pd-cal-blank{min-height:44px}
+.pd-cal-day{min-height:44px;border:1px solid transparent;border-radius:10px;background:var(--md-surface-container);
+  color:var(--fg);font:inherit;font-size:.88rem;cursor:pointer;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:3px;padding:4px 2px}
+.pd-cal-day:hover{background:color-mix(in srgb,var(--fg) 8%,var(--md-surface-container))}
+.pd-cal-day.sel{background:var(--md-primary-container);color:var(--md-on-primary-container);border-color:var(--primary)}
+.pd-cal-day.today .pd-cal-num{color:var(--primary);font-weight:700}
+.pd-cal-dots{display:flex;gap:3px;flex-wrap:wrap;justify-content:center;min-height:8px}
+.pd-cal-dots .dot{width:8px;height:8px}
+.pd-cal-selected{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.pd-cal-shift{align-items:center}
+
+/* Pomocník (#pomoc): riadky tém a odseky textu témy zachovávajú zalomenia. */
+.pd-help-row{text-decoration:none;color:var(--fg)}
+.pd-help-row:hover{color:var(--primary)}
+.pd-help-text{white-space:pre-wrap;line-height:1.5;margin:8px 0}
+
 /* Zámok PIN */
 .pd-lock{max-width:360px;margin:15vh auto;text-align:center}
 .pd-lock input{margin:10px 0;text-align:center;letter-spacing:.2em}
@@ -154,6 +175,9 @@ table.rep th{color:var(--muted);font-weight:600;font-size:.78rem}
 .pd-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .pd-toast.undo{display:flex;gap:14px;align-items:center;pointer-events:auto}
 .pd-toast.undo button{background:none;border:none;color:var(--md-primary-container);font:inherit;font-weight:600;cursor:pointer;padding:0;text-transform:uppercase;letter-spacing:.04em}
+/* Zdieľaný toast: skryté undo tlačidlo (bez akcie) nesmie zaberať miesto
+ * ani zachytávať kliky. */
+.pd-toast .pd-toast-undo[hidden]{display:none}
 .pd-update-banner{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));background:var(--md-surface-container-high);color:var(--fg);
   border-radius:var(--radius);padding:10px 14px;display:flex;gap:10px;align-items:center;justify-content:space-between;z-index:10000;box-shadow:var(--shadow-3)}
 /* Na mobilnom displeji banner nad spodnou navigáciou (inak ju prekrie). */
@@ -189,6 +213,9 @@ details.card.set>.setbody{padding:0 16px 16px}
 /* Rozbalená: medzera pod čiarou pod nadpisom (zabalenej chýba). */
 details.card.set[open]>.setbody{padding-top:10px}
 details.card.set>.setbody h3:first-child{margin-top:8px}
+/* Dialóg úprav na konci stránky: pri scrollIntoView ho sticky navigácia
+ * nesmie prekryť. */
+.pd-edit-dialog{scroll-margin-top:72px}
 
 /* Súhrn osôb: zbaliteľný rozpad podľa značiek/zamestnávateľov (ľahká
  * inline varianta, bez karty). */
@@ -231,6 +258,8 @@ details.sumrow>summary:hover{color:var(--on-surface)}
 
 /* Úvodný sprievodca — 5 krokov, predvolene cez celú obrazovku. */
 .pd-wizard-overlay{position:fixed;inset:0;background:var(--scrim);z-index:10035;display:flex;align-items:center;justify-content:center;padding:16px}
+.pd-ui-overlay{position:fixed;inset:0;background:var(--scrim);z-index:10036;display:flex;align-items:center;justify-content:center;padding:16px}
+.pd-hidden{display:none !important}
 .pd-wizard-card{background:var(--md-surface-container-high);color:var(--fg);border-radius:28px;box-shadow:var(--shadow-3);
   width:min(420px,94vw);padding:24px}
 .pd-wizard-card h3{margin:0;font-size:1.05rem;font-weight:600}
@@ -341,7 +370,7 @@ footer.appfoot{color:var(--muted);font-size:.8rem;text-align:center;margin:26px 
 .pd-preview .pd-print{background:#fff;color:#000;width:540px;min-height:764px;padding:28px 30px;margin:0 auto;box-shadow:0 2px 10px rgba(0,0,0,.3)}
 @media print{
   body:has(#pd-print-root .pd-print) #pd-app{display:none !important}
-  .pd-toast,.pd-update-banner,.pd-backup-overlay,.pd-news-overlay,.pd-wizard-overlay,.pd-timepick-wrap{display:none !important}
+  .pd-toast,.pd-update-banner,.pd-backup-overlay,.pd-ui-overlay,.pd-news-overlay,.pd-wizard-overlay,.pd-timepick-wrap{display:none !important}
   html.pd-offline::before{display:none !important}
   #pd-print-root{display:block !important}
   body{background:#fff;color:#000}
