@@ -30,6 +30,11 @@ done
 for icon in logo-32.png logo-180.png logo-192.png logo-512.png logo-maskable-192.png logo-maskable-512.png; do
   if curl -sf -o /dev/null "http://127.0.0.1:$PORT/icons/$icon"; then echo "PASS icon $icon"; else echo "FAIL icon $icon"; fail=1; fi
 done
+# Ikonky navigácie: SVG spodnej navigácie má piluľku 52x32 (padding 5x15 pri
+# 22px boxe mal nulovú šírku a glyf zmizol — regresia z Material You).
+check "styles bottomnav icon pill" "styles.css" '.bottomnav a svg{width:52px;height:32px'
+check "styles tabs icon" "styles.css" '.tabs a svg{width:18px;height:18px'
+check "app nav icons" "app.js" 'function navIcon'
 check "offline" "offline.html" 'Offline'
 check "health liveness" "health" '"status":"ok"'
 # Notifikácie/pripomienky: SW hooky + page cesta + i18n kľúče.
